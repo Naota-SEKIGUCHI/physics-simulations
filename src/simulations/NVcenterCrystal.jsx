@@ -1,1020 +1,745 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import React, { useState, useEffect, useRef } from "react";
 
-// 幾何定数（ダイヤモンド正四面体配位: cos(109.47°) = -1/3, sin(109.47°) = 2√2/3）
-const BOND_LEN = 1.05;
-const SIN_TET = (2 * Math.sqrt(2)) / 3;
-const COS_TET = -1 / 3;
-const Z_N = 0.36;
-const Z_V = -0.36;
+// NV中心 (C3v点群) 対称操作シミュレーター（esa埋め込み幅最適化版）
+// N-V軸を z軸 ([111]方向) とする四面体配位モデル
 
-// NVセンターの基本サイト（N, Vacancy, 空孔に隣接する3つの炭素 C1, C2, C3）
-const BASE_SITES = [
-  { id: "N", label: "N", name: "窒素原子 (N)", type: "N", pos: [0, 0, Z_N], radius: 17 },
-  { id: "V", label: "V", name: "空孔 (Vacancy)", type: "V", pos: [0, 0, Z_V], radius: 15 },
-  ...[0, 1, 2].map((k) => {
-    const phi = (k * 2 * Math.PI) / 3;
-    return {
-      id: `C${k + 1}`,
-      label: `C${k + 1}`,
-      name: `隣接炭素 C${k + 1}`,
-      type: "C",
-      pos: [
-        BOND_LEN * SIN_TET * Math.cos(phi),
-        BOND_LEN * SIN_TET * Math.sin(phi),
-        Z_V + BOND_LEN * COS_TET,
-      ],
-      radius: 14,
-    };
-  }),
-];
-
-// 窒素側の第2近接炭素（バックボンド炭素: 食い違い配座の視覚化用）
-const BACKBOND_CARBONS = [0, 1, 2].map((k) => {
-  const phi = Math.PI / 3 + (k * 2 * Math.PI) / 3;
-  return {
-    id: `Cb${k + 1}`,
-    label: `C'${k + 1}`,
-    pos: [
-      BOND_LEN * SIN_TET * Math.cos(phi),
-      BOND_LEN * SIN_TET * Math.sin(phi),
-      Z_N - BOND_LEN * COS_TET,
-    ],
-  };
-});
-
-// 3x3行列とベクトルの積
-function applyMatrix(M, v) {
-  return [
-    M[0][0] * v[0] + M[0][1] * v[1] + M[0][2] * v[2],
-    M[1][0] * v[0] + M[1][1] * v[1] + M[1][2] * v[2],
-    M[2][0] * v[0] + M[2][1] * v[1] + M[2][2] * v[2],
-  ];
-}
-
-// z軸まわりの回転行列
-function rotZ(rad) {
-  const c = Math.cos(rad);
-  const s = Math.sin(rad);
-  return [
-    [c, -s, 0],
-    [s, c, 0],
-    [0, 0, 1],
-  ];
-}
-
-// x軸まわりの回転行列
-function rotX(rad) {
-  const c = Math.cos(rad);
-  const s = Math.sin(rad);
-  return [
-    [1, 0, 0],
-    [0, c, -s],
-    [0, s, c],
-  ];
-}
-
-// z軸を含む方位角 phi の鏡映面に対する鏡映行列（法線: (-sin phi, cos phi, 0)）
-function reflectSigmaV(phi, t = 1) {
-  const nx = -Math.sin(phi);
-  const ny = Math.cos(phi);
-  const f = 2 * t;
-  return [
-    [1 - f * nx * nx, -f * nx * ny, 0],
-    [-f * ny * nx, 1 - f * ny * ny, 0],
-    [0, 0, 1],
-  ];
-}
-
-// 点群 C3v の対称操作 ＋ 対称性の破れ検証用操作
 const OPERATIONS = [
   {
     id: "E",
     symbol: "E",
     name: "恒等操作",
-    group: "C3v",
-    classId: "E",
-    det: 1,
-    desc: "すべての原子を元の位置に保つ基準操作。",
-    getMatrix: () => [
-      [1, 0, 0],
-      [0, 1, 0],
-      [0, 0, 1],
-    ],
+    valid: true,
+    desc: "何も動かさない基本操作。すべての原子・双極子が元の位置に重なります。",
   },
   {
-    id: "C3+",
+    id: "C3_plus",
     symbol: "C₃⁺",
     name: "+120° 回転 ([111]軸)",
-    group: "C3v",
-    classId: "2C3",
-    det: 1,
+    valid: true,
     desc: "N-V軸（[111]方向）まわりに反時計回りで120°回転。C1→C2→C3→C1 と巡回置換されます。",
-    getMatrix: (t) => rotZ((t * 2 * Math.PI) / 3),
   },
   {
-    id: "C3-",
+    id: "C3_minus",
     symbol: "C₃⁻",
     name: "-120° 回転 ([111]軸)",
-    group: "C3v",
-    classId: "2C3",
-    det: 1,
-    desc: "N-V軸（[111]方向）まわりに時計回りで120°回転。C1→C3→C2→C1 と巡回置換されます。",
-    getMatrix: (t) => rotZ((-t * 2 * Math.PI) / 3),
+    valid: true,
+    desc: "N-V軸（[111]方向）まわりに時計回りで120°回転。C1→C3→C2→C1 と逆巡回置換されます。",
   },
   {
-    id: "sv1",
+    id: "sigma_v1",
     symbol: "σᵥ₁",
-    name: "鏡映面 σᵥ₁ (C1を含む面)",
-    group: "C3v",
-    classId: "3sv",
-    det: -1,
-    desc: "N・V・C1 を含む垂直鏡映面での反転。C2 と C3 が入れ替わり、全体構造は不変です。",
-    getMatrix: (t) => reflectSigmaV(0, t),
+    name: "鏡映面 1 (N-V-C1面)",
+    valid: true,
+    desc: "N・V・C1 を含む鏡映面で反転。C1 は動かず、C2 と C3 が入れ替わります。",
   },
   {
-    id: "sv2",
+    id: "sigma_v2",
     symbol: "σᵥ₂",
-    name: "鏡映面 σᵥ₂ (C2を含む面)",
-    group: "C3v",
-    classId: "3sv",
-    det: -1,
-    desc: "N・V・C2 を含む垂直鏡映面での反転。C1 と C3 が入れ替わります。",
-    getMatrix: (t) => reflectSigmaV((2 * Math.PI) / 3, t),
+    name: "鏡映面 2 (N-V-C2面)",
+    valid: true,
+    desc: "N・V・C2 を含む鏡映面で反転。C2 は動かず、C3 と C1 が入れ替わります。",
   },
   {
-    id: "sv3",
+    id: "sigma_v3",
     symbol: "σᵥ₃",
-    name: "鏡映面 σᵥ₃ (C3を含む面)",
-    group: "C3v",
-    classId: "3sv",
-    det: -1,
-    desc: "N・V・C3 を含む垂直鏡映面での反転。C1 と C2 が入れ替わります。",
-    getMatrix: (t) => reflectSigmaV((4 * Math.PI) / 3, t),
+    name: "鏡映面 3 (N-V-C3面)",
+    valid: true,
+    desc: "N・V・C3 を含む鏡映面で反転。C3 は動かず、C1 と C2 が入れ替わります。",
   },
   {
-    id: "inv",
-    symbol: "i",
-    name: "空間反転 (中心反転)",
-    group: "broken",
-    classId: null,
-    det: -1,
-    desc: "原点に対する反転 (r → -r)。N と空孔 V が異なる要素であるため対称性が破れます（永久電気双極子の起源）。",
-    getMatrix: (t) => {
-      const s = 1 - 2 * t;
-      return [
-        [s, 0, 0],
-        [0, s, 0],
-        [0, 0, s],
-      ];
-    },
+    id: "inversion",
+    symbol: "i (禁止)",
+    name: "空間反転（C3vに不在）",
+    valid: false,
+    desc: "中心に対する点対称反転。N原子とV空孔の位置・バックボンドが逆転し、元の結晶と一致しません。",
   },
   {
-    id: "sh",
-    symbol: "σₕ",
-    name: "水平鏡映 (xy面)",
-    group: "broken",
-    classId: null,
-    det: -1,
-    desc: "N-V軸に垂直な面での鏡映 (z → -z)。N と V が上下反転し、隣接炭素の配位も一致しません。",
-    getMatrix: (t) => [
-      [1, 0, 0],
-      [0, 1, 0],
-      [0, 0, 1 - 2 * t],
-    ],
-  },
-  {
-    id: "C2p",
-    symbol: "C₂'",
-    name: "180° 回転 (軸に垂直)",
-    group: "broken",
-    classId: null,
-    det: 1,
-    desc: "N-V軸に直交する軸まわりの180°回転。N と V が入れ替わるため C3v には含まれません。",
-    getMatrix: (t) => rotX(t * Math.PI),
-  },
-  {
-    id: "S6",
-    symbol: "S₆⁺",
-    name: "60° 回映操作",
-    group: "broken",
-    classId: null,
-    det: -1,
-    desc: "60°回転＋水平鏡映。反転中心を持つ欠陥では保存されますが、NVセンターでは破れます。",
-    getMatrix: (t) => {
-      const r = rotZ((t * Math.PI) / 3);
-      const sz = 1 - 2 * t;
-      return [
-        [r[0][0], r[0][1], 0],
-        [r[1][0], r[1][1], 0],
-        [0, 0, sz],
-      ];
-    },
+    id: "sigma_h",
+    symbol: "σₕ (禁止)",
+    name: "水平鏡映（C3vに不在）",
+    valid: false,
+    desc: "N-V軸に垂直な面での反転。上下が逆さまになり N と V が入れ替わるため対称操作ではありません。",
   },
 ];
 
-// C3v 指標表データ
-const CHARACTER_TABLE = {
-  classes: [
-    { id: "E", label: "E" },
-    { id: "2C3", label: "2C₃" },
-    { id: "3sv", label: "3σᵥ" },
-  ],
-  rows: [
-    {
-      irrep: "A₁",
-      values: ["+1", "+1", "+1"],
-      linear: "z",
-      quadratic: "x²+y², z²",
-      nvNote: "全対称軌道 (a₁) / 軸方向電場 E_z",
-    },
-    {
-      irrep: "A₂",
-      values: ["+1", "+1", "-1"],
-      linear: "Rz",
-      quadratic: "—",
-      nvNote: "基底スピン三重項 ³A₂ (ms = 0, ±1)",
-    },
-    {
-      irrep: "E",
-      values: ["+2", "-1", "0"],
-      linear: "(x, y), (Rx, Ry)",
-      quadratic: "(x²-y², xy), (xz, yz)",
-      nvNote: "励起状態 ³E (ex, ey軌道二重項)",
-    },
-  ],
-};
+// 3D座標変換 (z軸が[111]上向き)
+function transformPoint(pt, opId, t, perpField) {
+  let { x, y, z } = pt;
 
-export default function NvSymmetry() {
+  // 横方向摂動（電場/歪み）によるわずかな分極変位
+  if (perpField && pt.type === "dipole_tip") {
+    x += 0.42;
+  }
+
+  if (opId === "C3_plus") {
+    const ang = ((2 * Math.PI) / 3) * t;
+    const nx = x * Math.cos(ang) - y * Math.sin(ang);
+    const ny = x * Math.sin(ang) + y * Math.cos(ang);
+    return { x: nx, y: ny, z };
+  }
+  if (opId === "C3_minus") {
+    const ang = -((2 * Math.PI) / 3) * t;
+    const nx = x * Math.cos(ang) - y * Math.sin(ang);
+    const ny = x * Math.sin(ang) + y * Math.cos(ang);
+    return { x: nx, y: ny, z };
+  }
+  if (opId.startsWith("sigma_v")) {
+    // 鏡映面の法線ベクトル: C1(90°), C2(210°), C3(330°) を含む面
+    const idx = opId === "sigma_v1" ? 0 : opId === "sigma_v2" ? 1 : 2;
+    const planeAng = Math.PI / 2 + (idx * 2 * Math.PI) / 3;
+    const nx = -Math.sin(planeAng);
+    const ny = Math.cos(planeAng);
+    const dot = x * nx + y * ny;
+    // t: 0 -> 1 で法線成分が +1 -> -1 に反転
+    const factor = 2 * t;
+    return {
+      x: x - factor * dot * nx,
+      y: y - factor * dot * ny,
+      z,
+    };
+  }
+  if (opId === "inversion") {
+    const s = 1 - 2 * t;
+    return { x: x * s, y: y * s, z: z * s };
+  }
+  if (opId === "sigma_h") {
+    const s = 1 - 2 * t;
+    return { x, y, z: z * s };
+  }
+  return { x, y, z };
+}
+
+export default function NVcenterCrystal() {
+  const [selectedOp, setSelectedOp] = useState("C3_minus");
+  const [animProgress, setAnimProgress] = useState(1);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [perpField, setPerpField] = useState(false);
+  const [infoTab, setInfoTab] = useState("char_table");
+
+  // カメラ視点 (yaw: 水平回転, pitch: 俯角, zoom: 倍率)
+  const [camera, setCamera] = useState({ yaw: 0.45, pitch: 0.38, zoom: 1.0 });
+  const dragRef = useRef({ active: false, lastX: 0, lastY: 0 });
   const canvasRef = useRef(null);
-  const [selectedOpId, setSelectedOpId] = useState("E");
-  const [activeTab, setActiveTab] = useState("matrix");
-  const [showPlanes, setShowPlanes] = useState(true);
-  const [showBackbonds, setShowBackbonds] = useState(true);
-  const [showDipole, setShowDipole] = useState(true);
-  const [animTrigger, setAnimTrigger] = useState(0);
 
-  // アニメーション・カメラ状態（60fpsループ用）
-  const viewRef = useRef({
-    yaw: 0.58,
-    pitch: 0.36,
-    zoom: 1.0,
-    isDragging: false,
-    lastX: 0,
-    lastY: 0,
-    progress: 1,
-    opId: "E",
-    showPlanes: true,
-    showBackbonds: true,
-    showDipole: true,
-  });
-
-  const currentOp = useMemo(
-    () => OPERATIONS.find((op) => op.id === selectedOpId) || OPERATIONS[0],
-    [selectedOpId]
-  );
-
-  // 操作選択時のアニメーション開始
-  useEffect(() => {
-    viewRef.current.opId = selectedOpId;
-    viewRef.current.progress = selectedOpId === "E" ? 1 : 0;
-  }, [selectedOpId, animTrigger]);
-
-  useEffect(() => {
-    viewRef.current.showPlanes = showPlanes;
-    viewRef.current.showBackbonds = showBackbonds;
-    viewRef.current.showDipole = showDipole;
-  }, [showPlanes, showBackbonds, showDipole]);
-
-  // 変換行列とサイト置換の厳密計算（t = 1）
-  const analysis = useMemo(() => {
-    const M = currentOp.getMatrix(1);
-    const mappings = BASE_SITES.map((site) => {
-      const transformed = applyMatrix(M, site.pos);
-      const matched = BASE_SITES.find((target) => {
-        if (target.type !== site.type) return false;
-        const dx = target.pos[0] - transformed[0];
-        const dy = target.pos[1] - transformed[1];
-        const dz = target.pos[2] - transformed[2];
-        return Math.hypot(dx, dy, dz) < 0.05;
-      });
-      return {
-        from: site,
-        to: matched || null,
-        transformed,
-      };
-    });
-    const isInvariant = mappings.every((m) => m.to !== null);
-    return { matrix: M, mappings, isInvariant };
-  }, [currentOp]);
-
-  // 視点プリセット変更
-  const setCameraPreset = (yaw, pitch) => {
-    viewRef.current.yaw = yaw;
-    viewRef.current.pitch = pitch;
+  // 視点プリセット
+  const setViewPreset = (view) => {
+    if (view === "oblique") setCamera({ yaw: 0.45, pitch: 0.38, zoom: 1.0 });
+    else if (view === "top") setCamera({ yaw: 0.0, pitch: Math.PI / 2 - 0.01, zoom: 1.05 });
+    else if (view === "side") setCamera({ yaw: 0.0, pitch: 0.02, zoom: 1.0 });
   };
 
-  // 3D Canvas レンダリングループ
+  // 操作選択時にアニメーション開始
+  const triggerOperation = (opId) => {
+    setSelectedOp(opId);
+    setAnimProgress(0);
+    setIsPlaying(true);
+  };
+
+  // アニメーションループ
+  useEffect(() => {
+    if (!isPlaying) return;
+    let rafId;
+    const step = () => {
+      setAnimProgress((prev) => {
+        const next = prev + 0.022;
+        if (next >= 1) {
+          setIsPlaying(false);
+          return 1;
+        }
+        return next;
+      });
+      rafId = requestAnimationFrame(step);
+    };
+    rafId = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(rafId);
+  }, [isPlaying]);
+
+  // 3D描画
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
+    const parent = canvas.parentElement;
+    const w = parent.clientWidth;
+    const h = parent.clientHeight;
+    const dpr = window.devicePixelRatio || 1;
+    canvas.width = w * dpr;
+    canvas.height = h * dpr;
+
     const ctx = canvas.getContext("2d");
-    let frameId;
+    ctx.scale(dpr, dpr);
+    ctx.clearRect(0, 0, w, h);
 
-    const resize = () => {
-      const dpr = window.devicePixelRatio || 1;
-      const rect = canvas.getBoundingClientRect();
-      canvas.width = rect.width * dpr;
-      canvas.height = rect.height * dpr;
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    };
-    resize();
-    window.addEventListener("resize", resize);
+    // イージング (smoothstep)
+    const t = animProgress * animProgress * (3 - 2 * animProgress);
 
-    // 3D -> 2D 透視投影
-    const project = (pos, width, height) => {
-      const { yaw, pitch, zoom } = viewRef.current;
-      // Z軸まわり回転 (yaw)
-      const cy = Math.cos(yaw);
-      const sy = Math.sin(yaw);
-      const x1 = pos[0] * cy - pos[1] * sy;
-      const y1 = pos[0] * sy + pos[1] * cy;
-      const z1 = pos[2];
+    // 背景の同心円グリッド ([111]面ガイド)
+    const cx = w * 0.5;
+    const cy = h * 0.52;
+    const scale = Math.min(w, h) * 0.25 * camera.zoom;
 
-      // X軸まわり傾き (pitch) — Z軸を上向きに保つ
-      const cp = Math.cos(pitch);
-      const sp = Math.sin(pitch);
-      const x2 = x1;
-      const y2 = y1 * sp + z1 * cp; // 画面上方向
-      const z2 = -y1 * cp + z1 * sp; // 奥行き（手前が正）
+    const project = (p) => {
+      // z軸まわり回転 (yaw)
+      const x1 = p.x * Math.cos(camera.yaw) - p.y * Math.sin(camera.yaw);
+      const y1 = p.x * Math.sin(camera.yaw) + p.y * Math.cos(camera.yaw);
+      const z1 = p.z;
 
-      const fov = 4.2;
-      const scale = (Math.min(width, height) * 0.34 * zoom) / (1 - z2 / fov);
+      // x軸まわり俯角回転 (pitch)
+      const y2 = y1 * Math.cos(camera.pitch) - z1 * Math.sin(camera.pitch);
+      const z2 = y1 * Math.sin(camera.pitch) + z1 * Math.cos(camera.pitch);
+
       return {
-        x: width / 2 + x2 * scale,
-        y: height / 2 - y2 * scale,
-        z: z2,
-        scale: scale / (Math.min(width, height) * 0.34),
+        sx: cx + x1 * scale,
+        sy: cy - z2 * scale,
+        depth: y2,
       };
     };
 
-    const easeInOutCubic = (t) =>
-      t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+    // 結晶モデル定義 (四面体幾何)
+    const d = 1.0;
+    const sinTet = Math.sqrt(8 / 9); // sin(109.47°) ≈ 0.9428
+    const cosTet = -1 / 3; // cos(109.47°) = -1/3
 
-    const render = () => {
-      const { width, height } = canvas.getBoundingClientRect();
-      ctx.clearRect(0, 0, width, height);
+    const cAngles = [Math.PI / 2, Math.PI / 2 + (2 * Math.PI) / 3, Math.PI / 2 + (4 * Math.PI) / 3];
 
-      // アニメーション進行更新
-      if (viewRef.current.progress < 1) {
-        viewRef.current.progress = Math.min(1, viewRef.current.progress + 0.024);
-      }
-      const t = easeInOutCubic(viewRef.current.progress);
-      const opObj = OPERATIONS.find((o) => o.id === viewRef.current.opId) || OPERATIONS[0];
-      const M = opObj.getMatrix(t);
+    const baseNodes = [
+      { id: "V", label: "V", type: "vacancy", x: 0, y: 0, z: 0, r: 12 },
+      { id: "N", label: "N", type: "nitrogen", x: 0, y: 0, z: d, r: 14 },
+      ...cAngles.map((ang, idx) => ({
+        id: `C${idx + 1}`,
+        label: `C${idx + 1}`,
+        type: "carbon",
+        x: d * sinTet * Math.cos(ang),
+        y: d * sinTet * Math.sin(ang),
+        z: d * cosTet,
+        r: 12,
+      })),
+      // N側バックボンド炭素 (対称性の非対称性を明確化)
+      ...cAngles.map((ang, idx) => ({
+        id: `BN${idx + 1}`,
+        label: "",
+        type: "backbond",
+        x: d * sinTet * 0.72 * Math.cos(ang + Math.PI / 3),
+        y: d * sinTet * 0.72 * Math.sin(ang + Math.PI / 3),
+        z: d - d * cosTet * 0.72,
+        r: 6.5,
+      })),
+    ];
 
-      // 背景グリッド（微細な座標基準）
-      ctx.strokeStyle = "rgba(148, 163, 184, 0.06)";
-      ctx.lineWidth = 1;
-      const step = 32;
-      for (let gx = (width / 2) % step; gx < width; gx += step) {
-        ctx.beginPath();
-        ctx.moveTo(gx, 0);
-        ctx.lineTo(gx, height);
-        ctx.stroke();
-      }
-      for (let gy = (height / 2) % step; gy < height; gy += step) {
-        ctx.beginPath();
-        ctx.moveTo(0, gy);
-        ctx.lineTo(width, gy);
-        ctx.stroke();
-      }
-
-      // 1. 鏡映面 σv1, σv2, σv3 の描画
-      if (viewRef.current.showPlanes) {
-        const planeAngles = [
-          { phi: 0, label: "σᵥ₁", color: "rgba(56, 189, 248, 0.09)", stroke: "rgba(56, 189, 248, 0.32)" },
-          { phi: (2 * Math.PI) / 3, label: "σᵥ₂", color: "rgba(168, 85, 247, 0.08)", stroke: "rgba(168, 85, 247, 0.30)" },
-          { phi: (4 * Math.PI) / 3, label: "σᵥ₃", color: "rgba(52, 211, 153, 0.08)", stroke: "rgba(52, 211, 153, 0.30)" },
-        ];
-        const rMax = 1.25;
-        const zTop = 0.85;
-        const zBot = -0.95;
-
-        planeAngles.forEach((pl) => {
-          const ux = Math.cos(pl.phi) * rMax;
-          const uy = Math.sin(pl.phi) * rMax;
-          const pts = [
-            project([0, 0, zTop], width, height),
-            project([ux, uy, zTop], width, height),
-            project([ux, uy, zBot], width, height),
-            project([0, 0, zBot], width, height),
-          ];
-          ctx.beginPath();
-          pts.forEach((p, idx) => (idx === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
-          ctx.closePath();
-          ctx.fillStyle = pl.color;
-          ctx.fill();
-          ctx.strokeStyle = pl.stroke;
-          ctx.setLineDash([4, 4]);
-          ctx.lineWidth = 1;
-          ctx.stroke();
-          ctx.setLineDash([]);
-
-          ctx.fillStyle = pl.stroke;
-          ctx.font = "600 11px ui-monospace, SFMono-Regular, monospace";
-          ctx.fillText(pl.label, pts[1].x + 4, pts[1].y);
-        });
-      }
-
-      // 2. [111] 主対称軸 (C3軸)
-      const axisBot = project([0, 0, -1.25], width, height);
-      const axisTop = project([0, 0, 1.3], width, height);
+    // 基準面の水平リング描画
+    ctx.strokeStyle = "rgba(148, 163, 184, 0.14)";
+    ctx.lineWidth = 1;
+    [0.95, 1.45].forEach((rad) => {
       ctx.beginPath();
-      ctx.moveTo(axisBot.x, axisBot.y);
-      ctx.lineTo(axisTop.x, axisTop.y);
-      ctx.strokeStyle = "rgba(250, 204, 21, 0.45)";
-      ctx.setLineDash([6, 4]);
-      ctx.lineWidth = 1.5;
+      for (let i = 0; i <= 48; i++) {
+        const a = (i / 48) * Math.PI * 2;
+        const p = project({ x: rad * Math.cos(a), y: rad * Math.sin(a), z: d * cosTet });
+        if (i === 0) ctx.moveTo(p.sx, p.sy);
+        else ctx.lineTo(p.sx, p.sy);
+      }
+      ctx.stroke();
+    });
+
+    // 3枚の鏡映面 (σv1, σv2, σv3) ポリゴン描画
+    cAngles.forEach((ang, idx) => {
+      const isHighlighted = selectedOp === `sigma_v${idx + 1}`;
+      const ux = Math.cos(ang);
+      const uy = Math.sin(ang);
+      const rSpan = 1.42;
+      const zTop = 1.48;
+      const zBot = -0.82;
+
+      const corners = [
+        project({ x: ux * rSpan, y: uy * rSpan, z: zTop }),
+        project({ x: -ux * rSpan, y: -uy * rSpan, z: zTop }),
+        project({ x: -ux * rSpan, y: -uy * rSpan, z: zBot }),
+        project({ x: ux * rSpan, y: uy * rSpan, z: zBot }),
+      ];
+
+      ctx.beginPath();
+      corners.forEach((c, i) => (i === 0 ? ctx.moveTo(c.sx, c.sy) : ctx.lineTo(c.sx, c.sy)));
+      ctx.closePath();
+
+      ctx.fillStyle = isHighlighted ? "rgba(56, 189, 248, 0.20)" : "rgba(148, 163, 184, 0.045)";
+      ctx.fill();
+      ctx.strokeStyle = isHighlighted ? "rgba(56, 189, 248, 0.65)" : "rgba(148, 163, 184, 0.14)";
+      ctx.lineWidth = isHighlighted ? 1.5 : 0.8;
+      ctx.stroke();
+    });
+
+    // 水平鏡映面 σh のガイド (選択時のみ)
+    if (selectedOp === "sigma_h") {
+      ctx.beginPath();
+      for (let i = 0; i <= 48; i++) {
+        const a = (i / 48) * Math.PI * 2;
+        const p = project({ x: 1.45 * Math.cos(a), y: 1.45 * Math.sin(a), z: 0.2 });
+        if (i === 0) ctx.moveTo(p.sx, p.sy);
+        else ctx.lineTo(p.sx, p.sy);
+      }
+      ctx.fillStyle = "rgba(244, 63, 94, 0.15)";
+      ctx.fill();
+      ctx.strokeStyle = "rgba(244, 63, 94, 0.6)";
+      ctx.stroke();
+    }
+
+    // [111] 対称軸 (破線)
+    const axisTop = project({ x: 0, y: 0, z: 1.62 });
+    const axisBot = project({ x: 0, y: 0, z: -0.95 });
+    ctx.strokeStyle = "rgba(250, 204, 21, 0.45)";
+    ctx.lineWidth = 1.2;
+    ctx.setLineDash([4, 4]);
+    ctx.beginPath();
+    ctx.moveTo(axisBot.sx, axisBot.sy);
+    ctx.lineTo(axisTop.sx, axisTop.sy);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    ctx.fillStyle = "#facc15";
+    ctx.font = "bold 10px sans-serif";
+    ctx.fillText("C₃ [111]", axisTop.sx + 6, axisTop.sy + 4);
+
+    // 変換後のノード計算
+    const nodes = baseNodes.map((n) => {
+      const tp = transformPoint(n, selectedOp, t, perpField);
+      const proj = project(tp);
+      return { ...n, ...tp, ...proj };
+    });
+
+    const nodeMap = Object.fromEntries(nodes.map((n) => [n.id, n]));
+
+    // ボンド（結合線）の描画
+    const bonds = [
+      ["V", "N", "dashed"],
+      ["V", "C1", "solid"],
+      ["V", "C2", "solid"],
+      ["V", "C3", "solid"],
+      ["C1", "C2", "tri"],
+      ["C2", "C3", "tri"],
+      ["C3", "C1", "tri"],
+      ["N", "BN1", "back"],
+      ["N", "BN2", "back"],
+      ["N", "BN3", "back"],
+    ];
+
+    bonds.forEach(([aId, bId, style]) => {
+      const a = nodeMap[aId];
+      const b = nodeMap[bId];
+      ctx.beginPath();
+      ctx.moveTo(a.sx, a.sy);
+      ctx.lineTo(b.sx, b.sy);
+
+      if (style === "dashed") {
+        ctx.strokeStyle = "rgba(148, 163, 184, 0.55)";
+        ctx.lineWidth = 1.5;
+        ctx.setLineDash([3, 3]);
+      } else if (style === "tri") {
+        ctx.strokeStyle = "rgba(56, 189, 248, 0.32)";
+        ctx.lineWidth = 1.2;
+        ctx.setLineDash([]);
+      } else if (style === "back") {
+        ctx.strokeStyle = "rgba(100, 116, 139, 0.45)";
+        ctx.lineWidth = 1.4;
+        ctx.setLineDash([]);
+      } else {
+        ctx.strokeStyle = "rgba(226, 232, 240, 0.65)";
+        ctx.lineWidth = 2;
+        ctx.setLineDash([]);
+      }
       ctx.stroke();
       ctx.setLineDash([]);
+    });
 
-      ctx.fillStyle = "rgba(250, 204, 21, 0.85)";
-      ctx.font = "600 11px ui-sans-serif, system-ui, sans-serif";
-      ctx.fillText("C₃ [111]", axisTop.x + 6, axisTop.y + 4);
+    // 電気双極子ベクトル p (V -> N 方向、横電場時は傾く)
+    const pStart = project(transformPoint({ x: 0, y: 0, z: -0.05 }, selectedOp, t, perpField));
+    const pEnd = project(
+      transformPoint({ x: 0, y: 0, z: 0.72, type: "dipole_tip" }, selectedOp, t, perpField)
+    );
 
-      // 3. 元の基準位置ゴースト（移動前の位置を薄く表示）
-      if (opObj.id !== "E") {
-        BASE_SITES.forEach((site) => {
-          const gp = project(site.pos, width, height);
-          const gr = site.radius * gp.scale;
-          ctx.beginPath();
-          ctx.arc(gp.x, gp.y, gr, 0, Math.PI * 2);
-          ctx.strokeStyle = "rgba(148, 163, 184, 0.35)";
-          ctx.setLineDash([3, 3]);
-          ctx.lineWidth = 1.2;
-          ctx.stroke();
-          ctx.setLineDash([]);
-        });
-      }
+    ctx.strokeStyle = "#f43f5e";
+    ctx.lineWidth = 2.6;
+    ctx.beginPath();
+    ctx.moveTo(pStart.sx, pStart.sy);
+    ctx.lineTo(pEnd.sx, pEnd.sy);
+    ctx.stroke();
 
-      // 4. 変換後の各原子座標と描画リスト構築（Zソート用）
-      const transformedSites = BASE_SITES.map((site) => {
-        const pos3d = applyMatrix(M, site.pos);
-        return {
-          ...site,
-          pos3d,
-          proj: project(pos3d, width, height),
-        };
-      });
+    // 双極子矢印の先端
+    const ang = Math.atan2(pEnd.sy - pStart.sy, pEnd.sx - pStart.sx);
+    ctx.fillStyle = "#f43f5e";
+    ctx.beginPath();
+    ctx.moveTo(pEnd.sx, pEnd.sy);
+    ctx.lineTo(pEnd.sx - 8 * Math.cos(ang - 0.4), pEnd.sy - 8 * Math.sin(ang - 0.4));
+    ctx.lineTo(pEnd.sx - 8 * Math.cos(ang + 0.4), pEnd.sy - 8 * Math.sin(ang + 0.4));
+    ctx.closePath();
+    ctx.fill();
 
-      const siteMap = Object.fromEntries(transformedSites.map((s) => [s.id, s]));
+    ctx.fillStyle = "#fda4af";
+    ctx.font = "bold 10px sans-serif";
+    ctx.fillText("p (双極子)", pEnd.sx + 6, pEnd.sy + 3);
 
-      // ボンド描画（V - C1, C2, C3 および N - V 軸）
-      const drawBond = (p1, p2, color, dashed = false, widthPx = 2.5) => {
-        ctx.beginPath();
-        ctx.moveTo(p1.x, p1.y);
-        ctx.lineTo(p2.x, p2.y);
-        ctx.strokeStyle = color;
-        ctx.lineWidth = widthPx;
-        if (dashed) ctx.setLineDash([4, 4]);
+    // 原子の奥行きソート描画
+    const sortedNodes = [...nodes].sort((a, b) => b.depth - a.depth);
+    sortedNodes.forEach((n) => {
+      ctx.beginPath();
+      ctx.arc(n.sx, n.sy, n.r, 0, Math.PI * 2);
+
+      if (n.type === "nitrogen") {
+        ctx.fillStyle = "#2563eb";
+        ctx.fill();
+        ctx.strokeStyle = "#93c5fd";
+        ctx.lineWidth = 2;
+        ctx.stroke();
+      } else if (n.type === "vacancy") {
+        ctx.fillStyle = "rgba(15, 23, 42, 0.85)";
+        ctx.fill();
+        ctx.strokeStyle = "#cbd5e1";
+        ctx.lineWidth = 1.6;
+        ctx.setLineDash([2.5, 2.5]);
         ctx.stroke();
         ctx.setLineDash([]);
-      };
-
-      // バックボンド炭素（オプション表示）
-      if (viewRef.current.showBackbonds) {
-        BACKBOND_CARBONS.forEach((cb) => {
-          const pos3d = applyMatrix(M, cb.pos);
-          const pCb = project(pos3d, width, height);
-          drawBond(siteMap.N.proj, pCb, "rgba(148, 163, 184, 0.28)", false, 2);
-
-          const r = 9 * pCb.scale;
-          ctx.beginPath();
-          ctx.arc(pCb.x, pCb.y, r, 0, Math.PI * 2);
-          ctx.fillStyle = "rgba(71, 85, 105, 0.55)";
-          ctx.fill();
-          ctx.strokeStyle = "rgba(148, 163, 184, 0.4)";
-          ctx.lineWidth = 1;
-          ctx.stroke();
-        });
-      }
-
-      // 空孔と隣接炭素 C1, C2, C3 の結合（ダングリングボンド）
-      ["C1", "C2", "C3"].forEach((cid) => {
-        drawBond(siteMap.V.proj, siteMap[cid].proj, "rgba(56, 189, 248, 0.55)", true, 2.2);
-      });
-      // N - V 軸結合
-      drawBond(siteMap.N.proj, siteMap.V.proj, "rgba(244, 114, 182, 0.6)", true, 2);
-
-      // 5. 電気双極子モーメントベクトル p（オプション表示）
-      if (viewRef.current.showDipole) {
-        const pStart = project(applyMatrix(M, [0.28, 0, Z_V + 0.05]), width, height);
-        const pEnd = project(applyMatrix(M, [0.28, 0, Z_N - 0.05]), width, height);
-        ctx.beginPath();
-        ctx.moveTo(pStart.x, pStart.y);
-        ctx.lineTo(pEnd.x, pEnd.y);
-        ctx.strokeStyle = "#fb7185";
-        ctx.lineWidth = 2.2;
-        ctx.stroke();
-
-        // 矢じり
-        const angle = Math.atan2(pEnd.y - pStart.y, pEnd.x - pStart.x);
-        const headLen = 8;
-        ctx.beginPath();
-        ctx.moveTo(pEnd.x, pEnd.y);
-        ctx.lineTo(
-          pEnd.x - headLen * Math.cos(angle - Math.PI / 6),
-          pEnd.y - headLen * Math.sin(angle - Math.PI / 6)
-        );
-        ctx.lineTo(
-          pEnd.x - headLen * Math.cos(angle + Math.PI / 6),
-          pEnd.y - headLen * Math.sin(angle + Math.PI / 6)
-        );
-        ctx.closePath();
-        ctx.fillStyle = "#fb7185";
+      } else if (n.type === "carbon") {
+        ctx.fillStyle = "#334155";
         ctx.fill();
-
-        ctx.fillStyle = "#fda4af";
-        ctx.font = "600 11px ui-sans-serif, system-ui, sans-serif";
-        ctx.fillText("p (双極子)", pEnd.x + 6, pEnd.y);
+        ctx.strokeStyle = "#e2e8f0";
+        ctx.lineWidth = 1.8;
+        ctx.stroke();
+      } else {
+        ctx.fillStyle = "#475569";
+        ctx.fill();
+        ctx.strokeStyle = "#94a3b8";
+        ctx.lineWidth = 1;
+        ctx.stroke();
       }
 
-      // 6. 奥行き順（Zソート）で原子を描画
-      const sortedSites = [...transformedSites].sort((a, b) => a.proj.z - b.proj.z);
-      sortedSites.forEach((site) => {
-        const { x, y, scale } = site.proj;
-        const r = site.radius * scale;
+      if (n.label) {
+        ctx.fillStyle = "#f8fafc";
+        ctx.font = "bold 10px sans-serif";
+        const offset = n.label.length > 1 ? -6.5 : -3.5;
+        ctx.fillText(n.label, n.sx + offset, n.sy + 3.5);
+      }
+    });
+  }, [selectedOp, animProgress, camera, perpField]);
 
-        if (site.type === "V") {
-          // 空孔（Vacancy）: グロー＋破線リング
-          const glow = ctx.createRadialGradient(x, y, 1, x, y, r * 1.4);
-          glow.addColorStop(0, "rgba(244, 114, 182, 0.45)");
-          glow.addColorStop(1, "rgba(244, 114, 182, 0)");
-          ctx.fillStyle = glow;
-          ctx.beginPath();
-          ctx.arc(x, y, r * 1.4, 0, Math.PI * 2);
-          ctx.fill();
-
-          ctx.beginPath();
-          ctx.arc(x, y, r, 0, Math.PI * 2);
-          ctx.fillStyle = "rgba(15, 23, 42, 0.75)";
-          ctx.fill();
-          ctx.strokeStyle = "#f472b6";
-          ctx.setLineDash([4, 3]);
-          ctx.lineWidth = 2;
-          ctx.stroke();
-          ctx.setLineDash([]);
-        } else {
-          // 窒素(N)または炭素(C): 立体グラデーション球体
-          const grad = ctx.createRadialGradient(x - r * 0.35, y - r * 0.35, r * 0.15, x, y, r);
-          if (site.type === "N") {
-            grad.addColorStop(0, "#93c5fd");
-            grad.addColorStop(0.55, "#2563eb");
-            grad.addColorStop(1, "#1e3a8a");
-          } else {
-            grad.addColorStop(0, "#cbd5e1");
-            grad.addColorStop(0.55, "#475569");
-            grad.addColorStop(1, "#0f172a");
-          }
-          ctx.beginPath();
-          ctx.arc(x, y, r, 0, Math.PI * 2);
-          ctx.fillStyle = grad;
-          ctx.fill();
-          ctx.strokeStyle = site.type === "N" ? "#bfdbfe" : "#94a3b8";
-          ctx.lineWidth = 1.2;
-          ctx.stroke();
-        }
-
-        // ラベル描画
-        ctx.fillStyle = "#ffffff";
-        ctx.font = `700 ${Math.max(10, Math.round(11 * scale))}px ui-sans-serif, system-ui, sans-serif`;
-        ctx.textAlign = "center";
-        ctx.textBaseline = "middle";
-        ctx.fillText(site.label, x, y);
-        ctx.textAlign = "left";
-        ctx.textBaseline = "alphabetic";
-      });
-
-      frameId = requestAnimationFrame(render);
-    };
-
-    render();
-    return () => {
-      cancelAnimationFrame(frameId);
-      window.removeEventListener("resize", resize);
-    };
-  }, []);
-
-  // マウスドラッグ＆ホイール操作
+  // マウス・タッチドラッグで3D回転
   const handlePointerDown = (e) => {
-    viewRef.current.isDragging = true;
-    viewRef.current.lastX = e.clientX;
-    viewRef.current.lastY = e.clientY;
+    const clientX = e.touches ? e.touches[0].clientX : e.clientX;
+    const clientY = e.touches ? e.touches[0].clientY : e.clientY;
+    dragRef.current = { active: true, lastX: clientX, lastY: clientY };
   };
+
   const handlePointerMove = (e) => {
-    if (!viewRef.current.isDragging) return;
-    const dx = e.clientX - viewRef.current.lastX;
-    const dy = e.clientY - viewRef.current.lastY;
-    viewRef.current.yaw += dx * 0.008;
-    viewRef.current.pitch = Math.max(-1.45, Math.min(1.45, viewRef.current.pitch + dy * 0.008));
-    viewRef.current.lastX = e.clientX;
-    viewRef.current.lastY = e.clientY;
+    if (!dragRef.current.active) return;
+    const clientX = e.touches ? e.touches[0].clientX : e.clientX;
+    const clientY = e.touches ? e.touches[0].clientY : e.clientY;
+    const dx = clientX - dragRef.current.lastX;
+    const dy = clientY - dragRef.current.lastY;
+    dragRef.current.lastX = clientX;
+    dragRef.current.lastY = clientY;
+
+    setCamera((prev) => ({
+      ...prev,
+      yaw: prev.yaw + dx * 0.012,
+      pitch: Math.max(-1.45, Math.min(1.55, prev.pitch + dy * 0.012)),
+    }));
   };
+
   const handlePointerUp = () => {
-    viewRef.current.isDragging = false;
+    dragRef.current.active = false;
   };
+
   const handleWheel = (e) => {
     e.preventDefault();
-    const factor = e.deltaY > 0 ? 0.92 : 1.08;
-    viewRef.current.zoom = Math.max(0.55, Math.min(2.2, viewRef.current.zoom * factor));
+    setCamera((prev) => ({
+      ...prev,
+      zoom: Math.max(0.65, Math.min(1.6, prev.zoom - e.deltaY * 0.001)),
+    }));
   };
 
+  const currentOpObj = OPERATIONS.find((o) => o.id === selectedOp) || OPERATIONS[0];
+
+  // 現在の有効点群判定
+  const isBrokenByField = perpField;
+  const isOpPreserved =
+    currentOpObj.valid && (!perpField || selectedOp === "E" || selectedOp === "sigma_v1");
+
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 p-4 md:p-6 font-sans">
-      <div className="max-w-6xl mx-auto space-y-4">
+    <div className="min-h-screen bg-slate-950 text-slate-100 p-3 sm:p-4 font-sans select-none">
+      <div className="max-w-5xl mx-auto space-y-3">
         {/* ヘッダー */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3">
+        <header className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-2.5">
           <div>
-            <div className="flex items-center gap-2.5">
-              <h1 className="text-lg md:text-xl font-bold text-white tracking-tight">
-                NVセンター 対称操作シミュレーター
+            <div className="flex items-center gap-2">
+              <h1 className="text-base sm:text-lg font-bold tracking-tight text-white">
+                NVセンター対称操作シミュレーター
               </h1>
-              <span className="px-2.5 py-0.5 text-xs font-mono font-semibold rounded-full bg-sky-500/15 text-sky-300 border border-sky-500/30">
-                点群 C₃ᵥ
+              <span className="px-2 py-0.5 text-[11px] font-mono font-semibold rounded bg-sky-500/15 text-sky-400 border border-sky-500/30">
+                点群 {isBrokenByField ? "C₁ₕ (破れ)" : "C₃ᵥ"}
               </span>
             </div>
-            <p className="text-xs text-slate-400 mt-0.5">
-              ダイヤモンド中の窒素-空孔中心（N-V軸 // [111]）の対称操作と反転対称性の破れを検証
+            <p className="text-[11px] text-slate-400 mt-0.5">
+              ダイヤモンド中の窒素-空孔中心 (N-V軸 // [111]) の対称操作と双極子対称性の破れを検証
             </p>
           </div>
 
-          {/* 視点プリセット */}
-          <div className="flex items-center gap-1.5 text-xs">
-            <span className="text-slate-400 mr-1">視点:</span>
+          {/* 視点切り替え */}
+          <div className="flex items-center gap-1 bg-slate-900 p-1 rounded-lg border border-slate-800">
+            <span className="text-[10px] text-slate-400 px-1.5">視点:</span>
             <button
-              onClick={() => setCameraPreset(0.58, 0.36)}
-              className="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 transition cursor-pointer"
+              onClick={() => setViewPreset("oblique")}
+              className="px-2 py-1 text-[11px] rounded bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
             >
               斜め俯瞰
             </button>
             <button
-              onClick={() => setCameraPreset(0, 1.42)}
-              className="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 transition cursor-pointer"
+              onClick={() => setViewPreset("top")}
+              className="px-2 py-1 text-[11px] rounded bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
             >
-              [111]軸上空
+              [111]上空
             </button>
             <button
-              onClick={() => setCameraPreset(0, 0.05)}
-              className="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 transition cursor-pointer"
+              onClick={() => setViewPreset("side")}
+              className="px-2 py-1 text-[11px] rounded bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
             >
-              真横 (Side)
+              真横
             </button>
           </div>
-        </div>
+        </header>
 
-        {/* メイン領域: 左3Dビュー + 右コントロール・数理解析 */}
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-          {/* 左カラム: 3D Canvas */}
-          <div className="lg:col-span-7 flex flex-col gap-3">
-            <div className="relative rounded-xl border border-slate-800 bg-slate-900/90 overflow-hidden">
+        {/* メイン2カラム（esaの横幅でも必ず左右並びになる grid-cols-12） */}
+        <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-stretch">
+          {/* 左側 7列: 3D結晶Canvas */}
+          <div className="sm:col-span-7 bg-slate-900/80 border border-slate-800 rounded-xl p-2.5 flex flex-col justify-between">
+            <div className="relative w-full h-[315px] bg-slate-950 rounded-lg border border-slate-800/80 overflow-hidden">
               <canvas
                 ref={canvasRef}
-                onPointerDown={handlePointerDown}
-                onPointerMove={handlePointerMove}
-                onPointerUp={handlePointerUp}
-                onPointerLeave={handlePointerUp}
+                onMouseDown={handlePointerDown}
+                onMouseMove={handlePointerMove}
+                onMouseUp={handlePointerUp}
+                onMouseLeave={handlePointerUp}
+                onTouchStart={handlePointerDown}
+                onTouchMove={handlePointerMove}
+                onTouchEnd={handlePointerUp}
                 onWheel={handleWheel}
-                className="w-full h-[380px] md:h-[430px] block cursor-grab active:cursor-grabbing touch-none"
+                className="w-full h-full cursor-grab active:cursor-grabbing block"
               />
 
               {/* 左上ステータスバッジ */}
-              <div className="absolute top-3 left-3 flex flex-col gap-1.5 pointer-events-none">
-                <div
-                  className={`px-3 py-1.5 rounded-lg border text-xs font-medium backdrop-blur-md ${
-                    analysis.isInvariant
-                      ? "bg-emerald-950/75 border-emerald-500/40 text-emerald-300"
-                      : "bg-rose-950/80 border-rose-500/45 text-rose-300"
-                  }`}
-                >
-                  {analysis.isInvariant
-                    ? `✓ 構造不変: ${currentOp.symbol} は C₃ᵥ の対称操作`
-                    : `✕ 対称性の破れ: ${currentOp.symbol} では構造が一致しない`}
-                </div>
+              <div
+                className={`absolute top-2.5 left-2.5 px-2.5 py-1 rounded-md text-[11px] font-medium border backdrop-blur-sm ${
+                  isOpPreserved
+                    ? "bg-emerald-950/80 text-emerald-300 border-emerald-500/40"
+                    : "bg-rose-950/85 text-rose-300 border-rose-500/40"
+                }`}
+              >
+                {isOpPreserved
+                  ? `✓ 不変: ${currentOpObj.symbol} は対称操作`
+                  : `✕ 非不変: ${currentOpObj.symbol} で配置が変化`}
               </div>
 
               {/* 右上凡例 */}
-              <div className="absolute top-3 right-3 bg-slate-950/75 backdrop-blur-md border border-slate-800 rounded-lg px-2.5 py-2 text-[11px] space-y-1 pointer-events-none">
-                <div className="flex items-center gap-2">
-                  <span className="w-2.5 h-2.5 rounded-full bg-blue-500 inline-block" />
-                  <span className="text-slate-300">N (窒素原子)</span>
+              <div className="absolute top-2.5 right-2.5 bg-slate-900/85 border border-slate-800 rounded-md px-2 py-1.5 text-[10px] space-y-1 pointer-events-none">
+                <div className="flex items-center gap-1.5">
+                  <span className="w-2.5 h-2.5 rounded-full bg-blue-600 inline-block" />
+                  <span className="text-slate-200">N (窒素原子)</span>
                 </div>
-                <div className="flex items-center gap-2">
-                  <span className="w-2.5 h-2.5 rounded-full border border-dashed border-pink-400 inline-block" />
-                  <span className="text-slate-300">V (空孔)</span>
+                <div className="flex items-center gap-1.5">
+                  <span className="w-2.5 h-2.5 rounded-full border border-dashed border-slate-300 inline-block" />
+                  <span className="text-slate-200">V (空孔)</span>
                 </div>
-                <div className="flex items-center gap-2">
-                  <span className="w-2.5 h-2.5 rounded-full bg-slate-500 inline-block" />
-                  <span className="text-slate-300">C₁〜C₃ (隣接炭素)</span>
+                <div className="flex items-center gap-1.5">
+                  <span className="w-2.5 h-2.5 rounded-full bg-slate-700 border border-slate-300 inline-block" />
+                  <span className="text-slate-200">C₁〜C₃ (隣接炭素)</span>
                 </div>
               </div>
 
-              {/* 下部表示オプション */}
-              <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 bg-slate-950/80 border-t border-slate-800/80 text-xs">
-                <div className="flex flex-wrap items-center gap-3">
-                  <label className="flex items-center gap-1.5 text-slate-300 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={showPlanes}
-                      onChange={(e) => setShowPlanes(e.target.checked)}
-                      className="accent-sky-500"
-                    />
-                    鏡映面 (σᵥ)
-                  </label>
-                  <label className="flex items-center gap-1.5 text-slate-300 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={showDipole}
-                      onChange={(e) => setShowDipole(e.target.checked)}
-                      className="accent-rose-500"
-                    />
-                    電気双極子 p
-                  </label>
-                  <label className="flex items-center gap-1.5 text-slate-300 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={showBackbonds}
-                      onChange={(e) => setShowBackbonds(e.target.checked)}
-                      className="accent-slate-400"
-                    />
-                    N側バックボンド炭素
-                  </label>
-                </div>
-                <span className="text-[11px] text-slate-500">ドラッグで回転 / ホイールで拡大</span>
+              {/* 左下凡例 */}
+              <div className="absolute bottom-2 left-2.5 flex flex-wrap items-center gap-2.5 text-[10px] text-slate-400 pointer-events-none">
+                <span className="flex items-center gap-1">
+                  <span className="w-2 h-2 bg-sky-400/50 inline-block" /> 鏡映面 (σᵥ)
+                </span>
+                <span className="flex items-center gap-1">
+                  <span className="w-2 h-2 rounded-full bg-rose-500 inline-block" /> 電気双極子 p
+                </span>
               </div>
-            </div>
 
-            {/* 操作解説ボックス */}
-            <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-3.5 flex items-start justify-between gap-3">
-              <div>
-                <div className="flex items-center gap-2">
-                  <span className="font-mono font-bold text-sky-400">{currentOp.symbol}</span>
-                  <span className="text-sm font-semibold text-white">{currentOp.name}</span>
-                </div>
-                <p className="text-xs text-slate-300 mt-1 leading-relaxed">{currentOp.desc}</p>
+              {/* 右下操作ヒント */}
+              <div className="absolute bottom-2 right-2.5 text-[10px] text-slate-500 pointer-events-none">
+                ドラッグで回転 / ホイールで拡大
               </div>
-              {currentOp.id !== "E" && (
-                <button
-                  onClick={() => setAnimTrigger((n) => n + 1)}
-                  className="shrink-0 px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 transition cursor-pointer"
-                >
-                  再生 ↻
-                </button>
-              )}
             </div>
           </div>
 
-          {/* 右カラム: 操作ボタン＋数理・物理タブ */}
-          <div className="lg:col-span-5 flex flex-col gap-3">
-            {/* 対称操作ボタン群 */}
-            <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-3.5 space-y-3">
-              <div>
-                <div className="text-[11px] font-semibold uppercase tracking-wider text-sky-400 mb-2">
-                  点群 C₃ᵥ の対称操作（6元・構造不変）
-                </div>
-                <div className="grid grid-cols-3 gap-1.5">
-                  {OPERATIONS.filter((op) => op.group === "C3v").map((op) => (
-                    <button
-                      key={op.id}
-                      onClick={() => setSelectedOpId(op.id)}
-                      className={`py-2 px-2 rounded-lg border text-xs font-mono font-semibold transition cursor-pointer ${
-                        selectedOpId === op.id
-                          ? "bg-sky-600 border-sky-400 text-white shadow-sm"
-                          : "bg-slate-800/80 border-slate-700/70 text-slate-200 hover:bg-slate-800"
-                      }`}
-                    >
-                      {op.symbol}
-                    </button>
-                  ))}
-                </div>
+          {/* 右側 5列: 対称操作ボタン & 対称性の破れ制御 */}
+          <div className="sm:col-span-5 bg-slate-900/80 border border-slate-800 rounded-xl p-3 flex flex-col justify-between space-y-2.5">
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-slate-200">C₃ᵥ 対称操作（6元）</span>
+                <button
+                  onClick={() => triggerOperation(selectedOp)}
+                  className="px-2 py-0.5 text-[11px] rounded bg-sky-600 hover:bg-sky-500 text-white font-medium cursor-pointer"
+                >
+                  再生 ↻
+                </button>
               </div>
 
-              <div className="pt-2 border-t border-slate-800">
-                <div className="text-[11px] font-semibold uppercase tracking-wider text-rose-400 mb-2">
-                  NVで破れる操作（反転・水平鏡映の検証）
-                </div>
-                <div className="grid grid-cols-4 gap-1.5">
-                  {OPERATIONS.filter((op) => op.group === "broken").map((op) => (
-                    <button
-                      key={op.id}
-                      onClick={() => setSelectedOpId(op.id)}
-                      className={`py-1.5 px-2 rounded-lg border text-xs font-mono font-semibold transition cursor-pointer ${
-                        selectedOpId === op.id
-                          ? "bg-rose-600 border-rose-400 text-white"
-                          : "bg-slate-800/60 border-slate-700/60 text-slate-300 hover:bg-slate-800"
-                      }`}
-                    >
-                      {op.symbol}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            </div>
-
-            {/* 情報パネルタブ */}
-            <div className="rounded-xl border border-slate-800 bg-slate-900/70 flex-1 flex flex-col overflow-hidden">
-              <div className="flex border-b border-slate-800 text-xs font-medium">
-                {[
-                  { id: "matrix", label: "変換行列・置換" },
-                  { id: "char", label: "C₃ᵥ 指標表" },
-                  { id: "physics", label: "物性・シュタルク効果" },
-                ].map((tab) => (
+              {/* C3v の6つの操作ボタン */}
+              <div className="grid grid-cols-3 gap-1.5">
+                {OPERATIONS.slice(0, 6).map((op) => (
                   <button
-                    key={tab.id}
-                    onClick={() => setActiveTab(tab.id)}
-                    className={`flex-1 py-2.5 text-center transition cursor-pointer ${
-                      activeTab === tab.id
-                        ? "bg-slate-800/90 text-sky-400 border-b-2 border-sky-400"
-                        : "text-slate-400 hover:text-slate-200"
+                    key={op.id}
+                    onClick={() => triggerOperation(op.id)}
+                    className={`py-1.5 px-2 rounded-lg text-xs font-mono font-semibold transition cursor-pointer border ${
+                      selectedOp === op.id
+                        ? "bg-sky-600 text-white border-sky-400"
+                        : "bg-slate-800/90 text-slate-200 border-slate-700 hover:bg-slate-700"
                     }`}
                   >
-                    {tab.label}
+                    {op.symbol}
                   </button>
                 ))}
               </div>
 
-              <div className="p-3.5 text-xs flex-1 overflow-y-auto space-y-3">
-                {/* タブ1: 変換行列とサイト置換 */}
-                {activeTab === "matrix" && (
-                  <>
-                    <div>
-                      <div className="flex items-center justify-between text-slate-400 mb-1.5">
-                        <span>3×3 直交変換行列 R ({currentOp.symbol})</span>
-                        <span className="font-mono text-slate-300">
-                          det(R) = {currentOp.det > 0 ? "+1 (回転)" : "-1 (鏡映/反転)"}
-                        </span>
-                      </div>
-                      <div className="bg-slate-950/90 border border-slate-800 rounded-lg p-2.5 font-mono text-center">
-                        {analysis.matrix.map((row, rIdx) => (
-                          <div key={rIdx} className="grid grid-cols-3 gap-2 py-0.5 text-slate-200">
-                            {row.map((val, cIdx) => (
-                              <span key={cIdx}>
-                                {Math.abs(val) < 1e-6 ? "0.000" : val.toFixed(3)}
-                              </span>
-                            ))}
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-
-                    <div>
-                      <div className="text-slate-400 mb-1.5">原子サイトの置換対応</div>
-                      <div className="border border-slate-800 rounded-lg overflow-hidden">
-                        <table className="w-full text-left border-collapse">
-                          <thead>
-                            <tr className="bg-slate-950 text-slate-400 border-b border-slate-800">
-                              <th className="py-1.5 px-2.5">元のサイト</th>
-                              <th className="py-1.5 px-2.5">移動先</th>
-                              <th className="py-1.5 px-2.5">判定</th>
-                            </tr>
-                          </thead>
-                          <tbody className="divide-y divide-slate-800/70 font-mono">
-                            {analysis.mappings.map((m) => (
-                              <tr key={m.from.id}>
-                                <td className="py-1.5 px-2.5 text-slate-200">{m.from.label}</td>
-                                <td className="py-1.5 px-2.5 text-slate-200">
-                                  {m.to ? m.to.label : "該当なし"}
-                                </td>
-                                <td className="py-1.5 px-2.5">
-                                  {m.to ? (
-                                    <span className="text-emerald-400">一致</span>
-                                  ) : (
-                                    <span className="text-rose-400">不一致</span>
-                                  )}
-                                </td>
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      </div>
-                    </div>
-                  </>
-                )}
-
-                {/* タブ2: C3v 指標表 */}
-                {activeTab === "char" && (
-                  <div className="space-y-3">
-                    <p className="text-slate-400 leading-relaxed">
-                      選択中の操作が属する共役類をハイライト表示しています。
-                    </p>
-                    <div className="border border-slate-800 rounded-lg overflow-x-auto">
-                      <table className="w-full text-center border-collapse font-mono">
-                        <thead>
-                          <tr className="bg-slate-950 text-slate-300 border-b border-slate-800">
-                            <th className="py-2 px-2 text-left">C₃ᵥ</th>
-                            {CHARACTER_TABLE.classes.map((cls) => (
-                              <th
-                                key={cls.id}
-                                className={`py-2 px-2 ${
-                                  currentOp.classId === cls.id
-                                    ? "bg-sky-500/20 text-sky-300"
-                                    : ""
-                                }`}
-                              >
-                                {cls.label}
-                              </th>
-                            ))}
-                            <th className="py-2 px-2 text-left font-sans">基底関数</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-slate-800">
-                          {CHARACTER_TABLE.rows.map((row) => (
-                            <tr key={row.irrep}>
-                              <td className="py-2 px-2 text-left font-bold text-white">
-                                {row.irrep}
-                              </td>
-                              {row.values.map((val, idx) => {
-                                const clsId = CHARACTER_TABLE.classes[idx].id;
-                                return (
-                                  <td
-                                    key={clsId}
-                                    className={`py-2 px-2 ${
-                                      currentOp.classId === clsId
-                                        ? "bg-sky-500/15 text-sky-200 font-semibold"
-                                        : "text-slate-300"
-                                    }`}
-                                  >
-                                    {val}
-                                  </td>
-                                );
-                              })}
-                              <td className="py-2 px-2 text-left text-[11px] text-slate-400">
-                                {row.linear}
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-
-                    <div className="space-y-1.5 bg-slate-950/70 p-2.5 rounded-lg border border-slate-800/80">
-                      {CHARACTER_TABLE.rows.map((row) => (
-                        <div key={row.irrep} className="flex gap-2">
-                          <span className="font-mono font-bold text-sky-400 w-7 shrink-0">
-                            {row.irrep}:
-                          </span>
-                          <span className="text-slate-300">{row.nvNote}</span>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                {/* タブ3: 物性・シュタルク効果 */}
-                {activeTab === "physics" && (
-                  <div className="space-y-2.5 text-slate-300 leading-relaxed">
-                    <div className="p-2.5 rounded-lg bg-slate-950/70 border border-slate-800">
-                      <div className="font-semibold text-white mb-1">
-                        1. 反転対称性の破れと線形シュタルク効果
-                      </div>
-                      <p className="text-slate-400">
-                        NVセンターは窒素（N）と空孔（V）が非対称に並ぶため空間反転{" "}
-                        <span className="font-mono text-rose-400">i</span>{" "}
-                        を持ちません。そのため [111] 軸方向に永久電気双極子モーメント{" "}
-                        <span className="font-mono text-rose-300">p</span>{" "}
-                        が存在し、外部電場に対して一次（線形）のシュタルクシフトを示します。これがナノスケール電場センサーとして機能する理由です。
-                      </p>
-                    </div>
-
-                    <div className="p-2.5 rounded-lg bg-slate-950/70 border border-slate-800">
-                      <div className="font-semibold text-white mb-1">
-                        2. 励起状態 ³E の軌道二重縮退
-                      </div>
-                      <p className="text-slate-400">
-                        基底状態 <span className="font-mono text-sky-300">³A₂</span>{" "}
-                        は軌道非縮退ですが、励起状態{" "}
-                        <span className="font-mono text-sky-300">³E</span>{" "}
-                        は2次元既約表現に属するため軌道二重縮退しています。C₃ 対称性を破る横方向電場や結晶歪みが加わると、{" "}
-                        <span className="font-mono">Eₓ, Eᵧ</span> 準位が大きく分裂します。
-                      </p>
-                    </div>
-
-                    <div className="p-2.5 rounded-lg bg-slate-950/70 border border-slate-800">
-                      <div className="font-semibold text-white mb-1">
-                        3. ゼロフォノン線（637 nm）の偏光選択則
-                      </div>
-                      <p className="text-slate-400">
-                        <span className="font-mono">³A₂ ↔ ³E</span>{" "}
-                        の光学遷移は電気双極子演算子の面内成分{" "}
-                        <span className="font-mono">(x, y) ∈ E</span>{" "}
-                        によって許容となるため、N-V軸に垂直な面内の偏光と強く結合します。
-                      </p>
-                    </div>
-                  </div>
-                )}
+              {/* 禁止操作の検証 */}
+              <div className="pt-1">
+                <span className="text-[11px] text-slate-400 block mb-1">
+                  Tᵈ から失われた操作の検証:
+                </span>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {OPERATIONS.slice(6).map((op) => (
+                    <button
+                      key={op.id}
+                      onClick={() => triggerOperation(op.id)}
+                      className={`py-1 px-2 rounded-lg text-[11px] font-mono transition cursor-pointer border ${
+                        selectedOp === op.id
+                          ? "bg-rose-600 text-white border-rose-400"
+                          : "bg-slate-800/70 text-rose-300 border-slate-700 hover:bg-slate-700"
+                      }`}
+                    >
+                      {op.symbol}
+                    </button>
+                  ))}
+                </div>
               </div>
+
+              {/* 横電場・歪みによる対称性の破れ */}
+              <div className="pt-1 border-t border-slate-800">
+                <label className="flex items-center justify-between cursor-pointer py-1">
+                  <span className="text-[11px] text-slate-300">
+                    横電場 / 歪み印加 (C₃ᵥ → C₁ₕ)
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={perpField}
+                    onChange={(e) => setPerpField(e.target.checked)}
+                    className="accent-amber-500 w-4 h-4 cursor-pointer"
+                  />
+                </label>
+              </div>
+            </div>
+
+            {/* 選択中操作の解説カード */}
+            <div className="bg-slate-950/90 border border-slate-800 rounded-lg p-2.5 text-xs space-y-1">
+              <div className="font-semibold text-sky-400">
+                {currentOpObj.symbol} : {currentOpObj.name}
+              </div>
+              <p className="text-[11px] text-slate-300 leading-relaxed">{currentOpObj.desc}</p>
             </div>
           </div>
         </div>
+
+        {/* 下段: 指標表 & 群論的解釈セクション */}
+        <section className="bg-slate-900/80 border border-slate-800 rounded-xl p-3.5 select-text">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-2 mb-3">
+            <h2 className="text-xs sm:text-sm font-bold text-white">
+              C₃ᵥ 点群の指標表と物理的解釈
+            </h2>
+            <div className="flex gap-1">
+              <button
+                onClick={() => setInfoTab("char_table")}
+                className={`px-2.5 py-1 rounded text-[11px] font-medium cursor-pointer ${
+                  infoTab === "char_table"
+                    ? "bg-sky-600 text-white"
+                    : "bg-slate-800 text-slate-300 hover:bg-slate-700"
+                }`}
+              >
+                ① C₃ᵥ 指標表と軌道対称性
+              </button>
+              <button
+                onClick={() => setInfoTab("selection_rules")}
+                className={`px-2.5 py-1 rounded text-[11px] font-medium cursor-pointer ${
+                  infoTab === "selection_rules"
+                    ? "bg-emerald-600 text-white"
+                    : "bg-slate-800 text-slate-300 hover:bg-slate-700"
+                }`}
+              >
+                ② 光学選択則とシュタルク効果
+              </button>
+            </div>
+          </div>
+
+          {infoTab === "char_table" ? (
+            <div className="space-y-2.5 text-xs">
+              <div className="overflow-x-auto">
+                <table className="w-full text-center border-collapse font-mono text-[11px] bg-slate-950 rounded-lg overflow-hidden">
+                  <thead>
+                    <tr className="bg-slate-800/80 text-slate-200 border-b border-slate-700">
+                      <th className="py-1.5 px-2">C₃ᵥ</th>
+                      <th className="py-1.5 px-2">E</th>
+                      <th className="py-1.5 px-2">2C₃</th>
+                      <th className="py-1.5 px-2">3σᵥ</th>
+                      <th className="py-1.5 px-2">線形基底 (双極子)</th>
+                      <th className="py-1.5 px-2">回転基底 (スピン)</th>
+                      <th className="py-1.5 px-2">NV⁻ 状態</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800 text-slate-300">
+                    <tr>
+                      <td className="py-1.5 font-bold text-purple-400">A₁</td>
+                      <td>+1</td>
+                      <td>+1</td>
+                      <td>+1</td>
+                      <td className="text-sky-300">z (N-V軸方向)</td>
+                      <td>—</td>
+                      <td>a₁(N), a₁(C), ¹A₁</td>
+                    </tr>
+                    <tr>
+                      <td className="py-1.5 font-bold text-amber-400">A₂</td>
+                      <td>+1</td>
+                      <td>+1</td>
+                      <td>-1</td>
+                      <td>—</td>
+                      <td className="text-amber-300">R_z (S_z)</td>
+                      <td>基底状態 ³A₂</td>
+                    </tr>
+                    <tr>
+                      <td className="py-1.5 font-bold text-emerald-400">E</td>
+                      <td>+2</td>
+                      <td>-1</td>
+                      <td>0</td>
+                      <td className="text-emerald-300">(x, y) (面内方向)</td>
+                      <td className="text-emerald-300">(R_x, R_y) (S_x, S_y)</td>
+                      <td>励起状態 ³E, ¹E</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+              <p className="text-[11px] text-slate-300 leading-relaxed">
+                ダイヤモンド母体結晶は点群 <strong>Tᵈ</strong>（24元）を持ちますが、置換型窒素（N）と隣接空孔（V）が [111] 軸に沿って並ぶことで反転対称や $C_2$ 軸が失われ、6元の部分群 <strong>C₃ᵥ</strong> に低下します。この対称性低下により、空孔の4つのダングリングボンド軌道は全対称の <code className="text-slate-200">a₁</code> 軌道と二重縮退した <code className="text-slate-200">e (eₓ, eᵧ)</code> 軌道へ分裂します。
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-2 text-[11px] text-slate-300 leading-relaxed">
+              <p>
+                <strong className="text-emerald-400">1. 電気双極子遷移と偏光選択則（ZPL 637 nm）：</strong>
+                <br />
+                基底状態 <code className="text-slate-200">³A₂</code> から励起状態 <code className="text-slate-200">³E</code> への光学遷移は、面内双極子演算子 <code className="text-slate-200">(x, y) ∈ E</code> によって許容となります（<code className="text-slate-200">A₂ ⊗ E ⊗ E ⊃ A₁</code>）。そのため発光・吸収の双極子は N-V 軸に垂直な面内にあり、単一NV中心の偏光測定から結晶中の4通りの [111] 配向を同定できます。
+              </p>
+              <p>
+                <strong className="text-amber-400">2. 外部電場・歪みによる対称性の破れ（シュタルク効果）：</strong>
+                <br />
+                N-V 軸に平行な電場（<code className="text-slate-200">E_z ∈ A₁</code>）は <code className="text-slate-200">C₃ᵥ</code> 対称性を保つため、励起状態 <code className="text-slate-200">³E</code> の軌道縮退を解かずに全体エネルギーだけをシフトさせます。一方、軸に垂直な電場や局所歪み（<code className="text-slate-200">(E_x, E_y) ∈ E</code>）が加わると、対称性が <strong>C₁ₕ</strong>（または C₁）へ低下し、縮退していた <code className="text-slate-200">E_x</code> と <code className="text-slate-200">E_y</code> 準位が大きく分裂します。
+              </p>
+            </div>
+          )}
+        </section>
       </div>
     </div>
   );
