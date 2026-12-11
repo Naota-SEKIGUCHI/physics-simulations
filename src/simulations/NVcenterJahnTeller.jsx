@@ -1,11 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback } from "react";
 
-// NV- 励起状態 (3E) E⊗e ヤーン・テラー効果シミュレーター
-// 物理モデル:
-// H_JT = (1/2) K (Qx^2 + Qy^2) I + [ A  B ; B -A ]
-// A = -F Qx + G (Qx^2 - Qy^2),  B = F Qy + 2 G Qx Qy
-// 固有値: V_± = (1/2) K ρ^2 ± sqrt(A^2 + B^2)
-
+// NV- 励起状態 (3E) E⊗e ヤーン・テラー効果シミュレーター（esa埋め込み幅最適化版）
 const K_SPRING = 1.0;
 
 function calcPotentialAndState(qx, qy, F, G) {
@@ -19,13 +14,11 @@ function calcPotentialAndState(qx, qy, F, G) {
   const vMinus = elastic - R;
   const vPlus = elastic + R;
 
-  // 下側断熱状態 |ψ_-> = cos(θ/2)|Ex> + sin(θ/2)|Ey>
   let theta = 0;
   if (R > 1e-6) {
     theta = Math.atan2(-B, -A);
   }
 
-  // 解析的勾配 -∇V_- (ランジュバン動力学用)
   let fx = -K_SPRING * qx;
   let fy = -K_SPRING * qy;
   if (R > 1e-5) {
@@ -42,7 +35,6 @@ function calcPotentialAndState(qx, qy, F, G) {
   return { rho, vMinus, vPlus, R, theta, fx, fy };
 }
 
-// 現在の点群対称性を判定
 function detectSymmetry(qx, qy) {
   const rho = Math.hypot(qx, qy);
   if (rho < 0.08) return { group: "C3v", label: "高い対称性（3回軸・鏡映面3枚）", mirrorIdx: -1 };
@@ -53,11 +45,10 @@ function detectSymmetry(qx, qy) {
     let diff = Math.abs(phi - mirrorAngles[i]);
     if (diff > Math.PI) diff = 2 * Math.PI - diff;
     if (diff < 0.09) {
-      const carbonIdx = i % 3;
       return {
         group: "C1h (Cs)",
-        label: "対称性の破れ（鏡映面1枚のみ残存）",
-        mirrorIdx: carbonIdx,
+        label: "対称性の破れ（鏡映面1枚残存）",
+        mirrorIdx: i % 3,
       };
     }
   }
@@ -173,7 +164,7 @@ export default function NVcenterJahnTeller() {
     return () => cancelAnimationFrame(animId);
   }, [isDynamic, F, G, temp]);
 
-  // 1. ポテンシャル曲面 & 配置空間 (Qx, Qy) の描画
+  // 1. ポテンシャル曲面 V_-(Qx, Qy) の描画
   useEffect(() => {
     const canvas = potCanvasRef.current;
     if (!canvas) return;
@@ -193,8 +184,7 @@ export default function NVcenterJahnTeller() {
 
     ctx.clearRect(0, 0, w, h);
 
-    // 2Dポテンシャルヒートマップ
-    const gridN = 64;
+    const gridN = 60;
     const maxQ = 2.05;
     const cellW = (2 * maxQ * scale) / gridN;
     const eJT = F > 0 ? (F * F) / (2 * Math.max(0.2, K_SPRING - 2 * G)) : 0;
@@ -221,7 +211,7 @@ export default function NVcenterJahnTeller() {
       }
     }
 
-    // 座標軸グリッド
+    // 座標軸
     ctx.strokeStyle = "rgba(148, 163, 184, 0.22)";
     ctx.lineWidth = 1;
     ctx.beginPath();
@@ -250,16 +240,17 @@ export default function NVcenterJahnTeller() {
         const wy = cy - Math.sin(ang) * rMin * scale;
         ctx.fillStyle = "rgba(52, 211, 153, 0.85)";
         ctx.beginPath();
-        ctx.arc(wx, wy, 4.5, 0, Math.PI * 2);
+        ctx.arc(wx, wy, 4, 0, Math.PI * 2);
         ctx.fill();
 
         ctx.fillStyle = "rgba(167, 243, 208, 0.9)";
         ctx.font = "10px sans-serif";
-        ctx.fillText(wellLabels[idx], wx + (idx === 0 ? -18 : -32), wy + (idx === 1 ? -8 : 15));
+        const offsetX = idx === 0 ? -24 : -24;
+        const offsetY = idx === 1 ? -7 : 14;
+        ctx.fillText(wellLabels[idx], wx + offsetX, wy + offsetY);
       }
     });
 
-    // メキシカンハットの谷底リング
     if (F > 0.05) {
       ctx.strokeStyle = "rgba(52, 211, 153, 0.35)";
       ctx.lineWidth = 1.2;
@@ -268,14 +259,14 @@ export default function NVcenterJahnTeller() {
       ctx.stroke();
     }
 
-    // 原点: 円錐交差 (C3v)
+    // 原点: 円錐交差
     ctx.fillStyle = "#f43f5e";
     ctx.beginPath();
-    ctx.arc(cx, cy, 5, 0, Math.PI * 2);
+    ctx.arc(cx, cy, 4.5, 0, Math.PI * 2);
     ctx.fill();
     ctx.fillStyle = "#fda4af";
     ctx.font = "10px sans-serif";
-    ctx.fillText("C3v (円錐交差)", cx + 7, cy - 6);
+    ctx.fillText("C3v (円錐交差)", cx + 6, cy - 5);
 
     // 動的モード軌跡
     if (isDynamic && trailRef.current.length > 1) {
@@ -287,7 +278,7 @@ export default function NVcenterJahnTeller() {
         else ctx.lineTo(px, py);
       });
       ctx.strokeStyle = "rgba(250, 204, 21, 0.45)";
-      ctx.lineWidth = 1.8;
+      ctx.lineWidth = 1.6;
       ctx.stroke();
 
       const ax = cx + avgPosRef.current.qx * scale;
@@ -295,32 +286,32 @@ export default function NVcenterJahnTeller() {
       ctx.strokeStyle = "#38bdf8";
       ctx.lineWidth = 2;
       ctx.beginPath();
-      ctx.moveTo(ax - 6, ay);
-      ctx.lineTo(ax + 6, ay);
-      ctx.moveTo(ax, ay - 6);
-      ctx.lineTo(ax, ay + 6);
+      ctx.moveTo(ax - 5, ay);
+      ctx.lineTo(ax + 5, ay);
+      ctx.moveTo(ax, ay - 5);
+      ctx.lineTo(ax, ay + 5);
       ctx.stroke();
     }
 
-    // 現在の状態点 (ドラッグ可能ハンドル)
+    // ドラッグハンドル
     const curX = cx + pos.qx * scale;
     const curY = cy - pos.qy * scale;
     ctx.fillStyle = "#facc15";
     ctx.strokeStyle = "#0f172a";
     ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.arc(curX, curY, 7.5, 0, Math.PI * 2);
+    ctx.arc(curX, curY, 7, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
 
     // 軸ラベル
     ctx.fillStyle = "#94a3b8";
     ctx.font = "10px sans-serif";
-    ctx.fillText("Qx (対称伸縮)", w - 74, cy - 6);
-    ctx.fillText("Qy (非対称せん断)", cx + 6, 16);
+    ctx.fillText("Qx", w - 22, cy - 5);
+    ctx.fillText("Qy", cx + 6, 14);
   }, [pos, F, G, isDynamic]);
 
-  // 2. 実空間の結晶歪み (C3v -> C1h) & 電子軌道分布の描画
+  // 2. 実空間の結晶歪み & 電子軌道分布の描画
   useEffect(() => {
     const canvas = latticeCanvasRef.current;
     if (!canvas) return;
@@ -347,21 +338,21 @@ export default function NVcenterJahnTeller() {
     const modeAngles = [0, (2 * Math.PI) / 3, (4 * Math.PI) / 3];
     const cNames = ["C1", "C2", "C3"];
 
-    // 残存する鏡映面 (C1h)
+    // 残存する鏡映面
     if (sym.mirrorIdx >= 0) {
       const mAng = carbonAngles[sym.mirrorIdx];
       ctx.strokeStyle = "rgba(52, 211, 153, 0.45)";
       ctx.lineWidth = 1.5;
       ctx.setLineDash([5, 4]);
       ctx.beginPath();
-      ctx.moveTo(cx - Math.cos(mAng) * baseR * 1.45, cy - Math.sin(mAng) * baseR * 1.45);
-      ctx.lineTo(cx + Math.cos(mAng) * baseR * 1.45, cy + Math.sin(mAng) * baseR * 1.45);
+      ctx.moveTo(cx - Math.cos(mAng) * baseR * 1.4, cy - Math.sin(mAng) * baseR * 1.4);
+      ctx.lineTo(cx + Math.cos(mAng) * baseR * 1.4, cy + Math.sin(mAng) * baseR * 1.4);
       ctx.stroke();
       ctx.setLineDash([]);
 
       ctx.fillStyle = "#34d399";
-      ctx.font = "11px sans-serif";
-      ctx.fillText("残存する鏡映面 σv", cx + Math.cos(mAng) * baseR * 1.05 + 8, cy + Math.sin(mAng) * baseR * 1.05);
+      ctx.font = "10px sans-serif";
+      ctx.fillText("鏡映面 σv", cx + Math.cos(mAng) * baseR * 1.05 + 6, cy + Math.sin(mAng) * baseR * 1.05);
     }
 
     // 電子軌道ローブ
@@ -402,7 +393,7 @@ export default function NVcenterJahnTeller() {
       ctx.fill();
     }
 
-    // 平衡位置 (C3v) の基準三角形
+    // 基準三角形
     const eqPts = carbonAngles.map((a) => ({
       x: cx + Math.cos(a) * baseR,
       y: cy + Math.sin(a) * baseR,
@@ -460,12 +451,12 @@ export default function NVcenterJahnTeller() {
     ctx.lineWidth = 1.5;
     ctx.setLineDash([2, 2]);
     ctx.beginPath();
-    ctx.arc(cx, cy, 13, 0, Math.PI * 2);
+    ctx.arc(cx, cy, 12, 0, Math.PI * 2);
     ctx.stroke();
     ctx.setLineDash([]);
     ctx.fillStyle = "#cbd5e1";
     ctx.font = "10px sans-serif";
-    ctx.fillText("V (空孔) / 奥にN", cx - 34, cy + 25);
+    ctx.fillText("V / 奥にN", cx - 22, cy + 23);
 
     // 3つの炭素原子
     distPts.forEach((p, i) => {
@@ -483,17 +474,17 @@ export default function NVcenterJahnTeller() {
       ctx.strokeStyle = "#e2e8f0";
       ctx.lineWidth = 2;
       ctx.beginPath();
-      ctx.arc(p.x, p.y, 12, 0, Math.PI * 2);
+      ctx.arc(p.x, p.y, 11, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
 
       ctx.fillStyle = "#f8fafc";
-      ctx.font = "bold 11px sans-serif";
-      ctx.fillText(cNames[i], p.x - 7, p.y + 4);
+      ctx.font = "bold 10px sans-serif";
+      ctx.fillText(cNames[i], p.x - 6, p.y + 3.5);
     });
   }, [pos, F, G, distortScale]);
 
-  // 3. エネルギー準位分裂図 (E -> E- + E+) の描画
+  // 3. エネルギー準位分裂図の描画
   useEffect(() => {
     const canvas = levelCanvasRef.current;
     if (!canvas) return;
@@ -517,24 +508,23 @@ export default function NVcenterJahnTeller() {
     const yMinus = baseY - vMinus * meVScale * pxPerMeV;
     const yPlus = baseY - vPlus * meVScale * pxPerMeV;
 
-    const leftX = w * 0.1;
-    const midX = w * 0.4;
-    const rightX = w * 0.56;
-    const endX = w * 0.82;
+    const leftX = w * 0.06;
+    const midX = w * 0.35;
+    const rightX = w * 0.49;
+    const endX = w * 0.74;
 
     ctx.strokeStyle = "#a855f7";
-    ctx.lineWidth = 3;
+    ctx.lineWidth = 2.5;
     ctx.beginPath();
     ctx.moveTo(leftX, baseY);
     ctx.lineTo(midX, baseY);
     ctx.stroke();
 
     ctx.fillStyle = "#d8b4fe";
-    ctx.font = "11px sans-serif";
-    ctx.fillText("縮退準位 3E (Ex, Ey)", leftX, baseY - 8);
-    ctx.fillStyle = "#94a3b8";
     ctx.font = "10px sans-serif";
-    ctx.fillText("対称配置 (C3v)", leftX, baseY + 14);
+    ctx.fillText("縮退準位 3E", leftX, baseY - 7);
+    ctx.fillStyle = "#94a3b8";
+    ctx.fillText("対称 (C3v)", leftX, baseY + 13);
 
     ctx.strokeStyle = "rgba(148, 163, 184, 0.35)";
     ctx.lineWidth = 1.2;
@@ -554,21 +544,21 @@ export default function NVcenterJahnTeller() {
     ctx.lineTo(endX, yPlus);
     ctx.stroke();
     ctx.fillStyle = "#fda4af";
-    ctx.font = "11px sans-serif";
-    ctx.fillText("上側状態 E+", rightX, yPlus - 6);
+    ctx.font = "10px sans-serif";
+    ctx.fillText("上側 E+", rightX, yPlus - 5);
 
     ctx.strokeStyle = "#34d399";
-    ctx.lineWidth = 3;
+    ctx.lineWidth = 2.5;
     ctx.beginPath();
     ctx.moveTo(rightX, yMinus);
     ctx.lineTo(endX, yMinus);
     ctx.stroke();
     ctx.fillStyle = "#6ee7b7";
-    ctx.font = "11px sans-serif";
-    ctx.fillText("安定化状態 E-", rightX, yMinus + 14);
+    ctx.font = "10px sans-serif";
+    ctx.fillText("安定化 E-", rightX, yMinus + 13);
 
     if (rho > 0.05 && Math.abs(yMinus - baseY) > 6) {
-      const arrowX = endX - 10;
+      const arrowX = endX - 8;
       ctx.strokeStyle = "#facc15";
       ctx.lineWidth = 1.5;
       ctx.beginPath();
@@ -579,7 +569,7 @@ export default function NVcenterJahnTeller() {
       const gainMeV = (-vMinus * meVScale).toFixed(1);
       ctx.fillStyle = "#fef08a";
       ctx.font = "bold 10px sans-serif";
-      ctx.fillText(`ΔE = -${gainMeV} meV`, rightX, (baseY + yMinus) / 2 + 3);
+      ctx.fillText(`-${gainMeV} meV`, rightX, (baseY + yMinus) / 2 + 3);
     }
 
     const kBTMeV = (temp / 300) * 25.8;
@@ -595,7 +585,7 @@ export default function NVcenterJahnTeller() {
       ctx.setLineDash([]);
       ctx.fillStyle = "#fdba74";
       ctx.font = "10px sans-serif";
-      ctx.fillText(`kBT ≈ ${kBTMeV.toFixed(1)} meV`, endX + 4, yThermal + 3);
+      ctx.fillText(`kBT:${kBTMeV.toFixed(0)}meV`, endX + 4, yThermal + 3);
     }
   }, [pos, F, G, temp]);
 
@@ -639,28 +629,28 @@ export default function NVcenterJahnTeller() {
       : 0;
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 p-4 md:p-5 font-sans select-none">
-      <div className="max-w-6xl mx-auto space-y-4">
-        {/* ヘッダー & 物理状態プリセット */}
-        <header className="flex flex-col md:flex-row md:items-center md:justify-between gap-3 border-b border-slate-800 pb-3">
-          <div>
+    <div className="min-h-screen bg-slate-950 text-slate-100 p-3 sm:p-4 font-sans select-none">
+      <div className="max-w-5xl mx-auto space-y-3">
+        {/* ヘッダー & プリセット */}
+        <header className="flex flex-col gap-2.5 border-b border-slate-800 pb-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
-              <span className="px-2 py-0.5 text-xs font-semibold rounded bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
+              <span className="px-2 py-0.5 text-[11px] font-semibold rounded bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
                 E ⊗ e 振電相互作用
               </span>
-              <h1 className="text-lg md:text-xl font-bold tracking-tight text-white">
+              <h1 className="text-base sm:text-lg font-bold tracking-tight text-white">
                 NV⁻中心のヤーン・テラー効果シミュレーター
               </h1>
             </div>
-            <p className="text-xs text-slate-400 mt-1">
-              励起状態（³E）の軌道縮退が格子歪み（C3v → C1h）によって解ける仕組みと、温度による動的平均化を検証
-            </p>
+            <span className="text-[11px] text-slate-400">
+              時間平均の対称性: <strong className="font-mono text-sky-400">{symAvg.group}</strong>
+            </span>
           </div>
 
           <div className="flex flex-wrap gap-1.5">
             <button
               onClick={() => applyPreset("ground")}
-              className={`px-3 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer ${
+              className={`px-2.5 py-1 rounded-md text-xs font-medium transition cursor-pointer ${
                 preset === "ground"
                   ? "bg-purple-600 text-white"
                   : "bg-slate-800 text-slate-300 hover:bg-slate-700"
@@ -670,7 +660,7 @@ export default function NVcenterJahnTeller() {
             </button>
             <button
               onClick={() => applyPreset("static_jt")}
-              className={`px-3 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer ${
+              className={`px-2.5 py-1 rounded-md text-xs font-medium transition cursor-pointer ${
                 preset === "static_jt"
                   ? "bg-emerald-600 text-white"
                   : "bg-slate-800 text-slate-300 hover:bg-slate-700"
@@ -680,7 +670,7 @@ export default function NVcenterJahnTeller() {
             </button>
             <button
               onClick={() => applyPreset("dynamic_jt")}
-              className={`px-3 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer ${
+              className={`px-2.5 py-1 rounded-md text-xs font-medium transition cursor-pointer ${
                 preset === "dynamic_jt"
                   ? "bg-amber-600 text-white"
                   : "bg-slate-800 text-slate-300 hover:bg-slate-700"
@@ -691,20 +681,17 @@ export default function NVcenterJahnTeller() {
           </div>
         </header>
 
-        {/* メイングリッド */}
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-          {/* 左側: ポテンシャル曲面 (Qx, Qy) */}
-          <div className="lg:col-span-4 bg-slate-900/80 border border-slate-800 rounded-xl p-3 flex flex-col">
+        {/* 上段: ポテンシャル曲面 と 実空間歪み（esaの横幅でも必ず2列並び） */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          {/* ① 断熱ポテンシャル曲面 */}
+          <div className="bg-slate-900/80 border border-slate-800 rounded-xl p-2.5 flex flex-col">
             <div className="flex items-center justify-between mb-1">
-              <h2 className="text-sm font-semibold text-slate-200">
-                ① 断熱ポテンシャル曲面 V₋(Qx, Qy)
+              <h2 className="text-xs sm:text-sm font-semibold text-slate-200">
+                ① 断熱ポテンシャル V₋(Qx, Qy)
               </h2>
-              <span className="text-[11px] text-amber-400">ドラッグで操作可</span>
+              <span className="text-[10px] text-amber-400">ドラッグ操作可</span>
             </div>
-            <p className="text-[11px] text-slate-400 mb-2">
-              メキシカンハット型の谷底に2次結合 G による3つの極小井戸が現れます。
-            </p>
-            <div className="relative w-full h-[360px] bg-slate-950 rounded-lg border border-slate-800/80 overflow-hidden">
+            <div className="relative w-full h-[245px] bg-slate-950 rounded-lg border border-slate-800/80 overflow-hidden">
               <canvas
                 ref={potCanvasRef}
                 onMouseDown={(e) => {
@@ -727,60 +714,61 @@ export default function NVcenterJahnTeller() {
                 className="w-full h-full cursor-grab active:cursor-grabbing block"
               />
             </div>
-            <div className="mt-2 flex items-center justify-between text-[11px] text-slate-400 px-1">
+            <div className="mt-1.5 flex items-center justify-between text-[11px] text-slate-400 px-0.5">
               <span>
-                座標: Qx={pos.qx.toFixed(2)}, Qy={pos.qy.toFixed(2)}
+                Qx={pos.qx.toFixed(2)}, Qy={pos.qy.toFixed(2)}
               </span>
-              {isDynamic && <span className="text-sky-400">＋ 青十字: 時間平均位置</span>}
+              {isDynamic ? (
+                <span className="text-sky-400">＋ 青十字: 時間平均</span>
+              ) : (
+                <span>円錐交差の周りを1周で位相π反転</span>
+              )}
             </div>
           </div>
 
-          {/* 中央: 実空間格子歪み + エネルギー準位図 */}
-          <div className="lg:col-span-5 flex flex-col gap-4">
-            {/* 実空間結晶歪み */}
-            <div className="bg-slate-900/80 border border-slate-800 rounded-xl p-3 flex flex-col">
-              <div className="flex items-center justify-between mb-1">
-                <h2 className="text-sm font-semibold text-slate-200">
-                  ② 実空間の結晶歪み & 電子軌道分布
-                </h2>
-                <span className="px-2 py-0.5 text-[11px] font-mono rounded bg-slate-800 text-emerald-400 border border-slate-700">
-                  瞬間対称性: {symNow.group}
-                </span>
-              </div>
-              <p className="text-[11px] text-slate-400 mb-2">
-                [111]軸投影。歪みに応じて縮退していた Ex/Ey 電子雲（青/赤）が分極します。
-              </p>
-              <div className="relative w-full h-[230px] bg-slate-950 rounded-lg border border-slate-800/80 overflow-hidden">
-                <canvas ref={latticeCanvasRef} className="w-full h-full block" />
-              </div>
-            </div>
-
-            {/* エネルギー準位分裂図 */}
-            <div className="bg-slate-900/80 border border-slate-800 rounded-xl p-3">
-              <div className="flex items-center justify-between mb-1">
-                <h2 className="text-sm font-semibold text-slate-200">
-                  ③ 軌道エネルギー準位の分裂
-                </h2>
-                <span className="text-[11px] text-slate-400">
-                  EJT ≈ {eJTMeV.toFixed(1)} meV / 障壁 ≈ {barrierMeV.toFixed(1)} meV
-                </span>
-              </div>
-              <div className="relative w-full h-[130px] bg-slate-950 rounded-lg border border-slate-800/80 overflow-hidden">
-                <canvas ref={levelCanvasRef} className="w-full h-full block" />
-              </div>
-            </div>
-          </div>
-
-          {/* 右側: コントロール & 要点メモ */}
-          <div className="lg:col-span-3 bg-slate-900/80 border border-slate-800 rounded-xl p-4 flex flex-col justify-between space-y-3">
-            <div className="space-y-3">
-              <h2 className="text-sm font-semibold text-white border-b border-slate-800 pb-2">
-                パラメータ制御
+          {/* ② 実空間の結晶歪み & 電子軌道分布 */}
+          <div className="bg-slate-900/80 border border-slate-800 rounded-xl p-2.5 flex flex-col">
+            <div className="flex items-center justify-between mb-1">
+              <h2 className="text-xs sm:text-sm font-semibold text-slate-200">
+                ② 実空間の結晶歪み & 軌道分布
               </h2>
+              <span className="px-1.5 py-0.5 text-[10px] font-mono rounded bg-slate-800 text-emerald-400 border border-slate-700">
+                瞬間: {symNow.group}
+              </span>
+            </div>
+            <div className="relative w-full h-[245px] bg-slate-950 rounded-lg border border-slate-800/80 overflow-hidden">
+              <canvas ref={latticeCanvasRef} className="w-full h-full block" />
+            </div>
+            <div className="mt-1.5 flex items-center justify-between text-[11px] text-slate-400 px-0.5">
+              <span>[111]軸投影（青/赤: Ex, Ey 分極）</span>
+              <span>{symNow.label}</span>
+            </div>
+          </div>
+        </div>
 
+        {/* 中段: エネルギー準位図 と パラメータ制御（2列並び） */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          {/* ③ エネルギー準位分裂図 */}
+          <div className="bg-slate-900/80 border border-slate-800 rounded-xl p-2.5 flex flex-col justify-between">
+            <div className="flex items-center justify-between mb-1">
+              <h2 className="text-xs sm:text-sm font-semibold text-slate-200">
+                ③ 軌道エネルギー準位の分裂
+              </h2>
+              <span className="text-[10px] text-slate-400">
+                EJT≈{eJTMeV.toFixed(1)}meV / 障壁≈{barrierMeV.toFixed(1)}meV
+              </span>
+            </div>
+            <div className="relative w-full h-[145px] bg-slate-950 rounded-lg border border-slate-800/80 overflow-hidden">
+              <canvas ref={levelCanvasRef} className="w-full h-full block" />
+            </div>
+          </div>
+
+          {/* パラメータ制御 */}
+          <div className="bg-slate-900/80 border border-slate-800 rounded-xl p-3 flex flex-col justify-between space-y-2">
+            <div className="grid grid-cols-2 gap-x-3 gap-y-2">
               <div>
-                <div className="flex justify-between text-xs mb-1">
-                  <span className="text-slate-300">線形JT結合 F</span>
+                <div className="flex justify-between text-[11px] mb-0.5">
+                  <span className="text-slate-300">線形結合 F</span>
                   <span className="font-mono text-sky-400">{F.toFixed(2)}</span>
                 </div>
                 <input
@@ -798,8 +786,8 @@ export default function NVcenterJahnTeller() {
               </div>
 
               <div>
-                <div className="flex justify-between text-xs mb-1">
-                  <span className="text-slate-300">2次JT結合 G (3回異方性)</span>
+                <div className="flex justify-between text-[11px] mb-0.5">
+                  <span className="text-slate-300">2次結合 G</span>
                   <span className="font-mono text-emerald-400">{G.toFixed(2)}</span>
                 </div>
                 <input
@@ -817,7 +805,7 @@ export default function NVcenterJahnTeller() {
               </div>
 
               <div>
-                <div className="flex justify-between text-xs mb-1">
+                <div className="flex justify-between text-[11px] mb-0.5">
                   <span className="text-slate-300">格子温度 T</span>
                   <span className="font-mono text-amber-400">{temp} K</span>
                 </div>
@@ -832,25 +820,9 @@ export default function NVcenterJahnTeller() {
                 />
               </div>
 
-              <div className="pt-0.5">
-                <button
-                  onClick={() => {
-                    trailRef.current = [];
-                    setIsDynamic((v) => !v);
-                  }}
-                  className={`w-full py-2 px-3 rounded-lg text-xs font-semibold transition cursor-pointer ${
-                    isDynamic
-                      ? "bg-amber-500/20 text-amber-300 border border-amber-500/40"
-                      : "bg-slate-800 text-slate-200 hover:bg-slate-700 border border-slate-700"
-                  }`}
-                >
-                  {isDynamic ? "⏸ 熱ホッピング（動的JT）を一時停止" : "▶ 熱ホッピング（動的JT）を再生"}
-                </button>
-              </div>
-
               <div>
-                <div className="flex justify-between text-xs mb-1">
-                  <span className="text-slate-400">原子変位の強調倍率</span>
+                <div className="flex justify-between text-[11px] mb-0.5">
+                  <span className="text-slate-400">変位強調倍率</span>
                   <span className="font-mono text-slate-300">×{distortScale.toFixed(1)}</span>
                 </div>
                 <input
@@ -865,180 +837,112 @@ export default function NVcenterJahnTeller() {
               </div>
             </div>
 
-            {/* 状態モニター & 観察ガイド */}
-            <div className="bg-slate-950/90 border border-slate-800 rounded-lg p-3 text-xs space-y-2 leading-relaxed">
-              <div className="flex items-center justify-between text-[11px] border-b border-slate-800 pb-1.5">
-                <span className="text-slate-400">時間平均の対称性:</span>
-                <span className="font-mono font-semibold text-sky-400">{symAvg.group}</span>
-              </div>
-              <p className="text-slate-300">
-                <strong className="text-emerald-400">観察ポイント（ベリー位相）：</strong>
-                <br />
-                左のポテンシャル図で黄色い点を掴み、中心の赤い点（C₃ᵥ）の周りを<strong>ぐるっと1周</strong>回してみてください。電子雲の青と赤の向きが反転（位相 π 変化）します。
-              </p>
-              <p className="text-slate-400">
-                <strong className="text-slate-200">代表的な物性値（NV⁻）：</strong>
-                <br />
-                E<sub>JT</sub> ≈ 25–40 meV / フォノン ħω<sub>e</sub> ≈ 65 meV / 障壁 ΔV ≈ 5–15 meV
-              </p>
-            </div>
+            <button
+              onClick={() => {
+                trailRef.current = [];
+                setIsDynamic((v) => !v);
+              }}
+              className={`w-full py-1.5 px-3 rounded-lg text-xs font-semibold transition cursor-pointer ${
+                isDynamic
+                  ? "bg-amber-500/20 text-amber-300 border border-amber-500/40"
+                  : "bg-slate-800 text-slate-200 hover:bg-slate-700 border border-slate-700"
+              }`}
+            >
+              {isDynamic ? "⏸ 熱ホッピング（動的JT）を一時停止" : "▶ 熱ホッピング（動的JT）を再生"}
+            </button>
           </div>
         </div>
 
-        {/* 下部: 理論解説・物理的解釈セクション */}
-        <section className="bg-slate-900/80 border border-slate-800 rounded-xl p-4 md:p-5 select-text">
-          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 border-b border-slate-800 pb-3 mb-4">
-            <h2 className="text-sm md:text-base font-bold text-white">
+        {/* 下段: 理論解説・物理的解釈セクション */}
+        <section className="bg-slate-900/80 border border-slate-800 rounded-xl p-3.5 select-text">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-2.5 mb-3">
+            <h2 className="text-xs sm:text-sm font-bold text-white">
               理論的背景と物理的解釈（NV⁻中心の E ⊗ e ヤーン・テラー効果）
             </h2>
-            <div className="flex flex-wrap gap-1.5">
+            <div className="flex flex-wrap gap-1">
               <button
                 onClick={() => setTheoryTab("hamiltonian")}
-                className={`px-3 py-1 rounded-md text-xs font-medium transition cursor-pointer ${
+                className={`px-2.5 py-1 rounded text-[11px] font-medium transition cursor-pointer ${
                   theoryTab === "hamiltonian"
                     ? "bg-sky-600 text-white"
                     : "bg-slate-800 text-slate-300 hover:bg-slate-700"
                 }`}
               >
-                ① 群論と有効ハミルトニアン
+                ① 群論とハミルトニアン
               </button>
               <button
                 onClick={() => setTheoryTab("berry")}
-                className={`px-3 py-1 rounded-md text-xs font-medium transition cursor-pointer ${
+                className={`px-2.5 py-1 rounded text-[11px] font-medium transition cursor-pointer ${
                   theoryTab === "berry"
                     ? "bg-emerald-600 text-white"
                     : "bg-slate-800 text-slate-300 hover:bg-slate-700"
                 }`}
               >
-                ② ポテンシャル曲面とベリー位相
+                ② ポテンシャルとベリー位相
               </button>
               <button
                 onClick={() => setTheoryTab("experiment")}
-                className={`px-3 py-1 rounded-md text-xs font-medium transition cursor-pointer ${
+                className={`px-2.5 py-1 rounded text-[11px] font-medium transition cursor-pointer ${
                   theoryTab === "experiment"
                     ? "bg-amber-600 text-white"
                     : "bg-slate-800 text-slate-300 hover:bg-slate-700"
                 }`}
               >
-                ③ 動的JT・Ham縮小因子と実験
+                ③ 動的JTと実験観測
               </button>
             </div>
           </div>
 
           {theoryTab === "hamiltonian" && (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs md:text-[13px] text-slate-300 leading-relaxed">
-              <div className="space-y-2.5">
-                <h3 className="text-sm font-semibold text-sky-400">
-                  1. なぜ励起状態 ³E で起き、基底状態 ³A₂ で起きないのか？
-                </h3>
-                <p>
-                  NV⁻中心の対称配置は点群 <strong>C₃ᵥ</strong> に属します。ヤーン・テラーの定理によれば、非線形分子・欠陥において電子状態が軌道縮退しているとき、対称積 <code className="text-slate-200">[Γ × Γ]</code> に含まれる非全対称な基準振動モード（全対称表現 A₁ 以外）と一次の振電相互作用を起こし、対称性を破ってエネルギーを下げます。
-                </p>
-                <div className="bg-slate-950 border border-slate-800 rounded-lg p-3 font-mono text-xs space-y-1">
-                  <div className="text-emerald-400">・励起状態 ³E： [E ⊗ E] = A₁ ⊕ E  → e対称モード (Qx, Qy) と一次結合（JT活性）</div>
-                  <div className="text-purple-400">・基底状態 ³A₂： [A₂ ⊗ A₂] = A₁  → 非全対称モードと一次結合不可（JT不活性）</div>
-                </div>
-                <p>
-                  励起状態 ³E では、空孔（V）に隣接する3つの炭素原子（C₁, C₂, C₃）の二重縮退した変位モード <strong>(Q<sub>x</sub>, Q<sub>y</sub>)</strong> が、縮退した電子軌道 <strong>(|E<sub>x</sub>⟩, |E<sub>y</sub>⟩)</strong> と強く結合します（<strong>E ⊗ e 問題</strong>）。
-                </p>
+            <div className="space-y-2.5 text-xs text-slate-300 leading-relaxed">
+              <p>
+                <strong className="text-sky-400">1. なぜ励起状態 ³E で起き、基底状態 ³A₂ で起きないのか？</strong>
+                <br />
+                NV⁻中心の対称配置は点群 <strong>C₃ᵥ</strong> に属します。軌道縮退状態の対称積 <code className="text-slate-200">[Γ × Γ]</code> に含まれる非全対称振動モードがヤーン・テラー活性となります：
+              </p>
+              <div className="bg-slate-950 border border-slate-800 rounded-lg p-2.5 font-mono text-[11px] space-y-1">
+                <div className="text-emerald-400">・励起状態 ³E： [E ⊗ E] = A₁ ⊕ E  → e対称モード (Qx, Qy) と一次結合（JT活性）</div>
+                <div className="text-purple-400">・基底状態 ³A₂： [A₂ ⊗ A₂] = A₁  → 非全対称モードと一次結合不可（JT不活性）</div>
               </div>
-
-              <div className="space-y-2.5">
-                <h3 className="text-sm font-semibold text-sky-400">
-                  2. 有効振電ハミルトニアン（2次項まで）
-                </h3>
-                <p>
-                  電子基底 <code className="text-slate-200">{`{|Eₓ⟩, |Eᵧ⟩}`}</code> に対する有効ハミルトニアンは、パウリ行列（σ<sub>z</sub>, σ<sub>x</sub>）を用いて次のように書けます。
-                </p>
-                <div className="bg-slate-950 border border-slate-800 rounded-lg p-3 font-mono text-xs text-slate-200 overflow-x-auto leading-loose">
-                  <div>H<sub>JT</sub> = ½K(Q<sub>x</sub>² + Q<sub>y</sub>²) I + F(-Q<sub>x</sub> σ<sub>z</sub> + Q<sub>y</sub> σ<sub>x</sub>) + G[(Q<sub>x</sub>² - Q<sub>y</sub>²)σ<sub>z</sub> + 2Q<sub>x</sub>Q<sub>y</sub> σ<sub>x</sub>]</div>
-                </div>
-                <ul className="list-disc list-inside space-y-1 text-slate-300">
-                  <li>
-                    <strong className="text-white">K（弾性定数）</strong>：C₃ᵥ 対称配置へ戻そうとする格子の調和復元力。
-                  </li>
-                  <li>
-                    <strong className="text-sky-400">F（線形JT結合）</strong>：歪みに比例して軌道縮退を分裂させ、エネルギーを <code className="text-slate-200">E<sub>JT</sub> ≈ F²/(2K)</code> だけ利得させます。
-                  </li>
-                  <li>
-                    <strong className="text-emerald-400">G（2次JT結合）</strong>：3回対称性に由来する異方性項。連続的な谷底を3つの極小井戸へ分割します。
-                  </li>
-                </ul>
+              <p>
+                <strong className="text-sky-400">2. 有効振電ハミルトニアン（2次項まで）：</strong>
+                電子基底 <code className="text-slate-200">{`{|Eₓ⟩, |Eᵧ⟩}`}</code> に対する有効ハミルトニアンは次式で与えられます（K：弾性定数、F：線形JT結合、G：2次JT結合）。
+              </p>
+              <div className="bg-slate-950 border border-slate-800 rounded-lg p-2.5 font-mono text-[11px] text-slate-200 overflow-x-auto">
+                H<sub>JT</sub> = ½K(Q<sub>x</sub>² + Q<sub>y</sub>²) I + F(-Q<sub>x</sub> σ<sub>z</sub> + Q<sub>y</sub> σ<sub>x</sub>) + G[(Q<sub>x</sub>² - Q<sub>y</sub>²)σ<sub>z</sub> + 2Q<sub>x</sub>Q<sub>y</sub> σ<sub>x</sub>]
               </div>
             </div>
           )}
 
           {theoryTab === "berry" && (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs md:text-[13px] text-slate-300 leading-relaxed">
-              <div className="space-y-2.5">
-                <h3 className="text-sm font-semibold text-emerald-400">
-                  1. メキシカンハット型ポテンシャルと3つの C₁ₕ 井戸
-                </h3>
-                <p>
-                  極座標 <code className="text-slate-200">Q<sub>x</sub> = ρ cos φ, Q<sub>y</sub> = ρ sin φ</code> を導入すると、上下2枚の断熱ポテンシャルエネルギー曲面（APES）の固有値は次式で与えられます。
-                </p>
-                <div className="bg-slate-950 border border-slate-800 rounded-lg p-3 font-mono text-xs text-slate-200 overflow-x-auto leading-loose">
-                  <div>V<sub>±</sub>(ρ, φ) = ½Kρ² ± ρ√(F² - 2FGρ cos 3φ + G²ρ²)</div>
-                </div>
-                <p>
-                  <code className="text-slate-200">G = 0</code>（線形結合のみ）ではエネルギーが方位角 φ に依存せず、円周状の連続縮退（<strong>メキシカンハット型ポテンシャル</strong>）となります。現実の結晶では <code className="text-slate-200">G &gt; 0</code> により <code className="text-slate-200">cos 3φ</code> の変調が加わり、<strong>φ = 0, 2π/3, 4π/3</strong> の3方向にエネルギー極小（C₁ → C₂ → C₃ のいずれか1つの炭素のみが対称軸上に残る <strong>C₁ₕ 対称性</strong>）が現れます。
-                </p>
+            <div className="space-y-2.5 text-xs text-slate-300 leading-relaxed">
+              <p>
+                <strong className="text-emerald-400">1. メキシカンハット型ポテンシャルと3つの C₁ₕ 井戸：</strong>
+                極座標 <code className="text-slate-200">Q<sub>x</sub> = ρ cos φ, Q<sub>y</sub> = ρ sin φ</code> を用いると断熱ポテンシャル曲面は次式となります。
+              </p>
+              <div className="bg-slate-950 border border-slate-800 rounded-lg p-2.5 font-mono text-[11px] text-slate-200 overflow-x-auto">
+                V<sub>±</sub>(ρ, φ) = ½Kρ² ± ρ√(F² - 2FGρ cos 3φ + G²ρ²)
               </div>
-
-              <div className="space-y-2.5">
-                <h3 className="text-sm font-semibold text-emerald-400">
-                  2. 円錐交差と幾何学的位相（ベリー位相 γ = π）
-                </h3>
-                <p>
-                  原点 <code className="text-slate-200">ρ = 0</code> では上下2枚のポテンシャル面が円錐状に一点で接しており（<strong>円錐交差：Conical Intersection</strong>）、断熱近似が破綻する特異点となっています。
-                </p>
-                <div className="bg-slate-950 border border-slate-800 rounded-lg p-3 font-mono text-xs text-slate-200 leading-loose">
-                  <div>|ψ<sub>-</sub>(φ)⟩ = cos(φ/2)|E<sub>x</sub>⟩ + sin(φ/2)|E<sub>y</sub>⟩  （G → 0 の極限）</div>
-                </div>
-                <p>
-                  この式から、格子歪みが円錐交差の周りを1周（<code className="text-slate-200">φ : 0 → 2π</code>）すると、偏角が <code className="text-slate-200">φ/2 : 0 → π</code> と変化し、<strong>電子波動関数の符号が反転（|ψ<sub>-</sub>⟩ → -|ψ<sub>-</sub>⟩）</strong>します。これが<strong>ベリー位相 π</strong> であり、全波動関数の一価性を保つため、振電状態の擬角運動量量子数が半整数（j = ±1/2, ±3/2, ...）をとるという特徴的な量子効果を生みます。
-                </p>
-              </div>
+              <p>
+                <code className="text-slate-200">G &gt; 0</code> による <code className="text-slate-200">cos 3φ</code> の異方性により、<strong>φ = 0, 2π/3, 4π/3</strong> の3方向に極小井戸（C₁, C₂, C₃ のいずれか1つの炭素のみが対称軸上に残る <strong>C₁ₕ 対称性</strong>）が現れます。
+              </p>
+              <p>
+                <strong className="text-emerald-400">2. 円錐交差とベリー位相（γ = π）：</strong>
+                原点 <code className="text-slate-200">ρ = 0</code>（円錐交差）の周りを格子歪みが1周（<code className="text-slate-200">φ : 0 → 2π</code>）すると、下側状態 <code className="text-slate-200">|ψ<sub>-</sub>(φ)⟩ = cos(φ/2)|E<sub>x</sub>⟩ + sin(φ/2)|E<sub>y</sub>⟩</code> の偏角が π だけ変化し、<strong>電子波動関数の符号が反転（|ψ<sub>-</sub>⟩ → -|ψ<sub>-</sub>⟩）</strong>します。
+              </p>
             </div>
           )}
 
           {theoryTab === "experiment" && (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs md:text-[13px] text-slate-300 leading-relaxed">
-              <div className="space-y-2.5">
-                <h3 className="text-sm font-semibold text-amber-400">
-                  1. Hamの縮小因子とスピン軌道相互作用の抑制
-                </h3>
-                <p>
-                  NV⁻中心では、ヤーン・テラー安定化エネルギー（<code className="text-slate-200">E<sub>JT</sub> ≈ 25–40 meV</code>）と e 対称フォノンエネルギー（<code className="text-slate-200">ħω<sub>e</sub> ≈ 65–70 meV</code>）が同程度の大きさを持つ<strong>動的ヤーン・テラー領域</strong>（<code className="text-slate-200">E<sub>JT</sub> / ħω<sub>e</sub> ~ 0.5</code>）にあります。
-                </p>
-                <p>
-                  このため電子軌道は格子振動の衣をまとった「振電状態（vibronic state）」を形成し、純粋な電子軌道角運動量演算子 L<sub>z</sub> の行列要素が<strong>Hamの縮小因子（Ham reduction factor）</strong>によって指数関数的に減少します。
-                </p>
-                <div className="bg-slate-950 border border-slate-800 rounded-lg p-3 font-mono text-xs text-slate-200">
-                  <div>p = ⟨ψ<sub>vib</sub>|L<sub>z</sub>|ψ<sub>vib</sub>⟩ / ⟨E|L<sub>z</sub>|E⟩ ≈ exp(-3E<sub>JT</sub> / ħω<sub>e</sub>) ≈ 0.15 – 0.3</div>
-                </div>
-                <p className="text-slate-400">
-                  ※ これにより、NV⁻中心の励起状態 ³E における実効的なスピン軌道相互作用（λ<sub>SO</sub> ≈ 5.3 GHz）は、単純な第一原理計算の電子値よりも大幅に小さく観測されます。
-                </p>
-              </div>
-
-              <div className="space-y-2.5">
-                <h3 className="text-sm font-semibold text-amber-400">
-                  2. 温度による振る舞いの違い（PLE分光 vs 室温ODMR）
-                </h3>
-                <ul className="space-y-2">
-                  <li className="bg-slate-950/80 border border-slate-800 rounded-lg p-2.5">
-                    <strong className="text-sky-400">極低温（T ≲ 10 K）での共鳴励起分光（PLE）：</strong>
-                    <br />
-                    熱エネルギー <code className="text-slate-200">k<sub>B</sub>T</code> が小さいためホッピングが抑制され、結晶中のわずかな局所歪み（strain）が3つの井戸の縮退を解きます。その結果、零フォノン線（637 nm）の ³E 状態が <strong>E<sub>x</sub> と E<sub>y</sub> の2本に分裂</strong>して観測されます（スピン-フォトン量子もつれ生成などに利用）。
-                  </li>
-                  <li className="bg-slate-950/80 border border-slate-800 rounded-lg p-2.5">
-                    <strong className="text-amber-400">室温（T = 300 K, k<sub>B</sub>T ≈ 25.8 meV）での動的平均化：</strong>
-                    <br />
-                    熱エネルギーが井戸間障壁（<code className="text-slate-200">ΔV ≈ 5–15 meV</code>）を上回り、3つの C₁ₕ 配置間をピコ秒オーダーで高速ホッピングします。時間平均では元の <strong>C₃ᵥ 対称性が回復</strong>し、励起状態のゼロ磁場分裂（D<sub>es</sub> ≈ 1.42 GHz）が単一の等方的な値として観測されます。
-                  </li>
-                </ul>
-              </div>
+            <div className="space-y-2.5 text-xs text-slate-300 leading-relaxed">
+              <p>
+                <strong className="text-amber-400">1. Hamの縮小因子（Ham reduction factor）：</strong>
+                NV⁻中心では <code className="text-slate-200">E<sub>JT</sub> ≈ 25–40 meV</code> と e 対称フォノンエネルギー <code className="text-slate-200">ħω<sub>e</sub> ≈ 65–70 meV</code> が同程度であるため、電子軌道が格子振動の衣をまとい、軌道角運動量 L<sub>z</sub> の行列要素が指数関数的に縮小します（<code className="text-slate-200">p ≈ exp(-3E<sub>JT</sub>/ħω<sub>e</sub>) ≈ 0.15–0.3</code>）。これにより励起状態のスピン軌道相互作用（λ<sub>SO</sub> ≈ 5.3 GHz）が抑制されます。
+              </p>
+              <p>
+                <strong className="text-amber-400">2. 極低温（PLE分光）vs 室温（ODMR）：</strong>
+                極低温（T ≲ 10 K）では3つの井戸の1つに局在し、結晶中の局所歪みによって零フォノン線（637 nm）が <strong>E<sub>x</sub> と E<sub>y</sub> の2本に分裂</strong>します。一方、室温（k<sub>B</sub>T ≈ 25.8 meV）では井戸間障壁（≈ 5–15 meV）を超えて高速ホッピングするため、時間平均では元の <strong>C₃ᵥ 対称性が回復</strong>します。
+              </p>
             </div>
           )}
         </section>
